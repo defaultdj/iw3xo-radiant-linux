@@ -117,8 +117,10 @@ imgui: $(IMGUI_APP)
 check-imgui: $(IMGUI_APP)
 	$< --smoke-test
 
-$(IMGUI_APP): $(IMGUI_OBJ)/fonts.o $(IMGUI_OBJ)/shell.o $(IMGUI_OBJECTS) $(CORE_LIB)
+$(IMGUI_APP): $(OBJ_DIR)/imgui_camera.o $(IMGUI_OBJ)/fonts.o $(IMGUI_OBJ)/shell.o $(IMGUI_OBJECTS) $(CORE_LIB)
 	$(CXX) $(CXXFLAGS) $(STD_FLAGS) -o $@ $^ $(shell pkg-config --libs sdl3 gl) -ldl
+
+$(OBJ_DIR)/imgui_camera.o: CPPFLAGS += -I$(IMGUI_DIR) $(shell pkg-config --cflags sdl3 gl)
 
 $(IMGUI_OBJ)/shell.o: linux/src/imgui_shell.cpp
 	@mkdir -p $(dir $@)
@@ -128,7 +130,7 @@ $(IMGUI_OBJ)/%.o: $(IMGUI_DIR)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CPPFLAGS) -I$(IMGUI_DIR) $(CXXFLAGS) $(STD_FLAGS) -MMD -MP -c $< -o $@
 
--include $(IMGUI_OBJECTS:.o=.d) $(IMGUI_OBJ)/shell.d $(IMGUI_OBJ)/fonts.d
+-include $(OBJ_DIR)/imgui_camera.d $(IMGUI_OBJECTS:.o=.d) $(IMGUI_OBJ)/shell.d $(IMGUI_OBJ)/fonts.d
 
 $(IMGUI_OBJ)/fonts.o: src/components/fonts.cpp
 	@mkdir -p $(dir $@)

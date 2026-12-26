@@ -4,7 +4,7 @@
 Выполните `tools/port check`, затем `build/linux/iw3xo-radiant`.
 Откройте карту через Ctrl+O или создайте новую через Ctrl+N.
 
-Отдельный интерфейс Dear ImGui с SDL3 запускается командой `build/linux/iw3xo-imgui` после `git submodule update --init deps/imgui` и `make -j4 imgui`. Карты пока открываются и редактируются в Qt.
+Для просмотра карт в Dear ImGui нужны SDL3, OpenGL 3.3 и заголовки GLM. Выполните `git submodule update --init deps/imgui`, затем `make -j4 imgui`. Запуск — `build/linux/iw3xo-imgui [file.map]`. Редактирование и сохранение доступны в Qt.
 
 [Управление и ограничения](docs/LINUX_PORT.md) · [Очередь задач](docs/PORT_NEXT.md) · [Порядок работы](AGENTS.md)
 

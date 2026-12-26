@@ -133,6 +133,26 @@ void simulateInput(SDL_Window *window, const Workspace &workspace, int frame, in
     case 45: click(workspace.resetPos, frame == 43); break;
     case 48:
     case 49: press(SDLK_6, frame == 48); break;
+    case 53:
+    case 55: click({workspace.edgePoint.x - 12, workspace.edgePoint.y - 10}, frame == 53); break;
+    case 58:
+    case 60: press(SDLK_ESCAPE, frame == 58); break;
+    case 63:
+    case 65:
+        click({workspace.view->center.x - 12, workspace.view->center.y - 10}, frame == 63);
+        break;
+    case 68:
+    case 70: press(SDLK_W, frame == 68); break;
+    case 73:
+    case 75: click(workspace.filterPos, frame == 73); break;
+    case 78:
+        e.type = SDL_EVENT_MOUSE_MOTION;
+        e.motion.x = workspace.view->center.x;
+        e.motion.y = workspace.view->center.y;
+        SDL_PushEvent(&e);
+        break;
+    case 80:
+    case 82: press(SDLK_W, frame == 80); break;
     }
 }
 
@@ -149,6 +169,21 @@ bool checkFrame(const Workspace &workspace, int initialWidth, int w) {
            w != initialWidth && !error && ImGui::GetDrawData()->TotalVtxCount > 0;
 }
 
+// Sample the actual composited frame around a projected corner and the visible face.
+bool orangeAt(ImVec2 point, int width, int height) {
+    auto scale = ImGui::GetIO().DisplayFramebufferScale;
+    if (width < 7 || height < 7)
+        return false;
+    int x = std::clamp(int(point.x * scale.x) - 3, 0, width - 7);
+    int y = std::clamp(height - int(point.y * scale.y) - 4, 0, height - 7);
+    unsigned char pixels[49][4]{};
+    glReadPixels(x, y, 7, 7, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    for (auto &c : pixels)
+        if (c[0] > c[1] + 20 && c[1] > c[2] + 20)
+            return true;
+    return false;
+}
+
 bool capture(const char *path, int width, int height) {
     auto image = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
     if (!image)
@@ -159,7 +194,20 @@ bool capture(const char *path, int width, int height) {
     return ok;
 }
 
-bool run(SDL_Window *window, bool test, const char *screenshot, bool vsync) {
+// SDL can invoke the dialog callback on a different thread. Load and upload on the GL thread.
+Uint32 openEvent;
+void SDLCALL fileChosen(void *, const char *const *files, int) {
+    SDL_Event event{};
+    event.type = openEvent;
+    if (files && files[0])
+        event.user.data1 = SDL_strdup(files[0]);
+    if (!files)
+        event.user.code = -1;
+    if (!SDL_PushEvent(&event))
+        SDL_free(event.user.data1);
+}
+
+bool run(SDL_Window *window, bool test, const char *screenshot, bool vsync, const char *file) {
     auto &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
     io.BackendPlatformName = "iw3xo_sdl3";
@@ -178,6 +226,28 @@ bool run(SDL_Window *window, bool test, const char *screenshot, bool vsync) {
     // SDL has no embedded host toolbar above the main menu.
     ImGui::GetStyle().DisplaySafeAreaPadding.y = 0;
     Workspace workspace;
+    openEvent = SDL_RegisterEvents(1);
+    bool dialog = false;
+    auto load = [&](const char *name) {
+        if (!workspace.load(name)) {
+            if (!test)
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Open map",
+                                         workspace.message.c_str(), window);
+            return false;
+        }
+        SDL_SetWindowTitle(
+            window,
+            (std::filesystem::path(name).filename().string() + "  /  IW3XO Radiant").c_str());
+        return true;
+    };
+    const char *fixture = "assets/map_source/prefabs/_iw3xo/iwmap4_layers_crlf.map";
+    if (test && !load(fixture))
+        return false;
+    if (file)
+        load(file);
+    glm::vec3 initialTarget{}, movedTarget{};
+    int planOwner = -1;
+
     auto previous = SDL_GetTicksNS();
     int initialWidth = 0;
     for (int frame = 0;; ++frame) {
@@ -185,6 +255,24 @@ bool run(SDL_Window *window, bool test, const char *screenshot, bool vsync) {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                 return !test;
+            if (event.type == openEvent) {
+                dialog = false;
+                if (event.user.data1)
+                    load(static_cast<char *>(event.user.data1));
+                if (event.user.code < 0)
+                    workspace.message = "File dialog unavailable. Drop a .map file here.";
+                SDL_free(event.user.data1);
+                continue;
+            }
+            if (event.type == SDL_EVENT_DROP_FILE && event.drop.data && !test) {
+                load(event.drop.data);
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_O &&
+                (event.key.mod & SDL_KMOD_CTRL) && !event.key.repeat && !io.WantTextInput) {
+                workspace.openRequested = true;
+                continue;
+            }
             // Ctrl+Tab belongs to NextView, before ImGui navigation can consume it.
             if (event.type == SDL_EVENT_KEY_DOWN && !io.WantTextInput &&
                 (event.key.mod & SDL_KMOD_CTRL) &&
@@ -216,6 +304,14 @@ bool run(SDL_Window *window, bool test, const char *screenshot, bool vsync) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui::NewFrame();
         workspace.draw();
+        if (workspace.openRequested) {
+            workspace.openRequested = false;
+            if (!dialog && !test) {
+                static constexpr SDL_DialogFileFilter formats[] = {{"Radiant map", "map"}};
+                dialog = true;
+                SDL_ShowOpenFileDialog(fileChosen, nullptr, window, formats, 1, nullptr, false);
+            }
+        }
         if (workspace.quit)
             return !test;
         ImGui::Render();
@@ -235,8 +331,36 @@ bool run(SDL_Window *window, bool test, const char *screenshot, bool vsync) {
             if (frame == 38 &&
                 ImGui::FindWindowByName(models)->DockId != ImGui::FindWindowByName(filters)->DockId)
                 return false;
+            if (frame == 58 || frame == 63 || frame == 68) {
+                const bool selected = frame != 63;
+                if (orangeAt(workspace.edgePoint, width, height) != selected ||
+                    orangeAt(workspace.view->center, width, height) != selected) {
+                    std::fprintf(stderr, "Selection colors disagree at frame %d\n", frame);
+                    return false;
+                }
+            }
             if (frame == 52)
-                return checkFrame(workspace, initialWidth, w);
+                initialTarget = workspace.view->target;
+            if (frame == 58) {
+                planOwner = workspace.scene.entityCount + workspace.scene.brush();
+                if (workspace.scene.brush() != 0)
+                    return false;
+            }
+            if (frame == 63 && !workspace.scene.selected.empty())
+                return false;
+            if (frame == 68 && workspace.scene.selected != iw3xo::Selection{planOwner})
+                return false;
+            if (frame == 73) {
+                movedTarget = workspace.view->target;
+                if (movedTarget == initialTarget)
+                    return false;
+            }
+            if (frame == 85) {
+                std::fprintf(stderr, "Plan and camera owner %d, camera moved %.2f, text focus %d\n",
+                             planOwner, glm::length(movedTarget - initialTarget), io.WantTextInput);
+                return io.WantTextInput && workspace.view->target == movedTarget &&
+                       checkFrame(workspace, initialWidth, w);
+            }
             simulateInput(window, workspace, frame, w, h);
         }
         if (!SDL_GL_SwapWindow(window))
@@ -249,8 +373,9 @@ bool run(SDL_Window *window, bool test, const char *screenshot, bool vsync) {
 
 int main(int argc, char **argv) {
     bool test = argc >= 2 && std::string_view(argv[1]) == "--smoke-test";
-    if (argc > 3 || (argc > 1 && !test)) {
-        std::fprintf(stderr, "Usage: iw3xo-imgui [--smoke-test [frame.bmp]]\n");
+    if (argc > 3 || (argc > 2 && !test) ||
+        (argc == 3 && !std::string_view(argv[2]).ends_with(".bmp"))) {
+        std::fprintf(stderr, "Usage: iw3xo-imgui [file.map | --smoke-test [frame.bmp]]\n");
         return 2;
     }
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -279,7 +404,12 @@ int main(int argc, char **argv) {
         ImGui::GetIO().IniFilename = ini.empty() ? nullptr : ini.c_str();
         if (ImGui_ImplOpenGL3_Init("#version 330 core")) {
             SDL_StartTextInput(window);
-            ok = run(window, test, argc == 3 ? argv[2] : nullptr, vsync);
+            try {
+                ok = run(window, test, argc == 3 ? argv[2] : nullptr, vsync,
+                         !test && argc == 2 ? argv[1] : nullptr);
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "Render error: %s\n", e.what());
+            }
             SDL_StopTextInput(window);
             ImGui_ImplOpenGL3_Shutdown();
         }

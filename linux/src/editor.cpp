@@ -4,16 +4,15 @@
 #include "iw3xo/prefabs.hpp"
 #include "iw3xo/text.hpp"
 #include "materials.hpp"
+#include "scene.hpp"
 #include "viewport.hpp"
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QSet>
 #include <QStackedWidget>
 #include <cstdio>
-#include <span>
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -34,98 +33,11 @@
 #include <QVBoxLayout>
 #include <cmath>
 #include <memory>
-#include <sstream>
 
 namespace {
 using namespace iw3xo;
 using geometry_edit::Action;
 using math::Vec3;
-using prefabs::Line;
-struct Marker {
-    Vec3 point;
-    int owner;
-};
-struct Scene {
-    std::vector<Line> lines;
-    std::map<int, surfaces::Mesh> world;
-    std::vector<prefabs::Draw> draws;
-    std::vector<Marker> markers;
-    int entityCount = 0;
-    // Entity IDs identify whole instances. Local brush IDs start after the entities.
-    QSet<int> selected;
-    std::vector<brushes::Brush> blocks;
-    int brush() const {
-        if (selected.size() != 1 || *selected.begin() < entityCount)
-            return -1;
-        return *selected.begin() - entityCount;
-    }
-    bool editableBrushes() const {
-        return !selected.empty() && std::all_of(selected.begin(), selected.end(), [&](int id) {
-            const int i = id - entityCount;
-            return i >= 0 && i < int(blocks.size()) && blocks[i].kind == "legacy";
-        });
-    }
-    bool highlighted(int id) const {
-        if (id <= 0)
-            return false;
-        if (selected.contains(id))
-            return true;
-        if (id < entityCount)
-            return false;
-        const int owner = blocks.at(id - entityCount).entity_index;
-        return owner > 0 && selected.contains(owner);
-    }
-    void geometry(std::vector<brushes::Brush> parsed, int count) {
-        entityCount = count;
-        blocks = std::move(parsed);
-        lines.clear();
-        world.clear();
-        skipped = 0;
-        for (int i = 0; i < int(blocks.size()); i++) {
-            auto &block = blocks[i];
-            auto edges = brushes::edges(block);
-            surfaces::append(world[count + i], block, edges);
-            if (edges.empty())
-                ++skipped;
-            for (auto &edge : edges)
-                lines.push_back({edge, count + i, !block.mesh_rows.empty()});
-        }
-        baseLines = lines.size();
-    }
-    bool showMarkers = true;
-    bool showPrefabs = true;
-    std::unique_ptr<prefabs::Library> library;
-    std::size_t baseLines = 0, skipped = 0, prefabSkipped = 0, instances = 0, missing = 0;
-
-    std::span<const Line> visible() const {
-        return {lines.data(), showPrefabs ? lines.size() : baseLines};
-    }
-    void expand(const entities::Document &doc) {
-        if (!library)
-            return;
-        auto preview = library->expand(doc);
-        draws = std::move(preview.draws);
-        lines.resize(baseLines);
-        lines.insert(lines.end(), preview.lines.begin(), preview.lines.end());
-        instances = preview.instances;
-        missing = preview.missing;
-        prefabSkipped = preview.skipped;
-    }
-
-    void updateMarkers(const entities::Document &doc) {
-        markers.clear();
-        int index = 0;
-        for (const auto &entity : doc.entities) {
-            const auto origin = entities::property(entity, "origin");
-            Vec3 v{};
-            if (!origin.empty() && (std::istringstream(origin) >> v[0] >> v[1] >> v[2]) &&
-                std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]))
-                markers.push_back({v, index});
-            ++index;
-        }
-    }
-};
-
 class View : public QWidget {
     const Scene &scene;
     QPointF pan, last;
@@ -403,7 +315,7 @@ class Editor : public QMainWindow {
         size_t start;
         std::string before, after;
         int row;
-        QSet<int> beforeSelection, afterSelection;
+        Selection beforeSelection, afterSelection;
         bool geometry;
     };
     std::vector<Edit> history;
@@ -457,7 +369,7 @@ class Editor : public QMainWindow {
             gpu->update();
         }
     }
-    void inspect(QSet<int> ids) {
+    void inspect(Selection ids) {
         plan->cancel();
         scene.selected = std::move(ids);
         const int id = scene.selected.size() == 1 ? *scene.selected.begin() : -1;
@@ -486,7 +398,7 @@ class Editor : public QMainWindow {
             .arg(QString::fromStdString(entities::property(e, "classname")),
                  QString::fromStdString(entities::property(e, "model")));
     }
-    void replace(std::string next, int row, QSet<int> selection, bool geometry) {
+    void replace(std::string next, int row, Selection selection, bool geometry) {
         auto parsed = entities::parse(next);
         auto blocks = brushes::parse(next);
         if (parsed.entities.size() != doc.entities.size())
@@ -508,7 +420,7 @@ class Editor : public QMainWindow {
         filter->clear();
         inspect(std::move(selection));
     }
-    void commit(std::string next, int row, QSet<int> selection, bool geometry) {
+    void commit(std::string next, int row, Selection selection, bool geometry) {
         if (next == source)
             return;
         size_t begin = 0, end = 0, limit = std::min(source.size(), next.size());
@@ -554,7 +466,7 @@ class Editor : public QMainWindow {
             auto edit = geometry_edit::apply(
                 source, doc, scene.blocks,
                 {action, std::move(indices), first, second, material->text().trimmed().toStdString()});
-            QSet<int> selection;
+            Selection selection;
             for (int index : edit.selection)
                 selection.insert(scene.entityCount + index);
             commit(std::move(edit.source), edit.owner, std::move(selection), true);
@@ -678,15 +590,8 @@ class Editor : public QMainWindow {
                                   "entity 0\r\n{\r\n\"classname\" \"worldspawn\"\r\n}\r\n")
                     : text::read_file(file.toStdString());
             auto parsed = entities::parse(bytes, file.toStdString());
-            if (!entities::looks_like_map(parsed) || parsed.entities.empty())
-                throw std::runtime_error("Expected a map with entities");
-            Scene next;
-            next.geometry(brushes::parse(bytes, file.toStdString()), parsed.entities.size());
-            if (!file.isEmpty())
-                next.library = std::make_unique<prefabs::Library>(file.toStdString());
-            next.expand(parsed);
+            auto next = Scene::load(bytes, file.toStdString(), parsed);
             next.showPrefabs = scene.showPrefabs;
-            next.updateMarkers(parsed);
             next.showMarkers = scene.showMarkers;
             scene = std::move(next);
             doc = std::move(parsed);
@@ -879,7 +784,7 @@ class Editor : public QMainWindow {
             value->setText(table->item(row, 1)->text());
         });
         connect(list, &QListWidget::currentRowChanged, this, [this](int row) {
-            inspect(row < 0 ? QSet<int>{} : QSet<int>{row});
+            inspect(row < 0 ? Selection{} : Selection{row});
         });
         connect(filter, &QLineEdit::textChanged, this, [this](const QString &term) {
             for (int i = 0; i < list->count(); ++i)
@@ -888,11 +793,7 @@ class Editor : public QMainWindow {
                 list->setCurrentRow(-1);
         });
         plan->select = orbit->select = [this](int id, bool toggle) {
-            if (id >= scene.entityCount + int(scene.blocks.size()) || (toggle && id < 0))
-                return;
-            auto ids = toggle ? scene.selected : QSet<int>{};
-            if (id >= 0 && !ids.remove(id))
-                ids.insert(id);
+            auto ids = scene.pick(id, toggle);
             filter->clear();
             inspect(std::move(ids));
         };

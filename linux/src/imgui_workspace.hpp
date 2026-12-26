@@ -1,5 +1,7 @@
 #pragma once
 #include "iw3xo/iwi.hpp"
+#include "iw3xo/text.hpp"
+#include "imgui_camera.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <SDL3/SDL.h>
@@ -49,7 +51,7 @@ class ToolbarIcons {
         for (auto &[_, id] : images)
             glDeleteTextures(1, &id);
     }
-    void unavailable(const char *name, const char *label) {
+    bool button(const char *name, const char *label, bool enabled = false) {
         auto [it, added] = images.try_emplace(name);
         if (added) {
             try {
@@ -59,20 +61,130 @@ class ToolbarIcons {
             }
         }
         ImGui::PushID(name);
-        ImGui::BeginDisabled();
-        if (it->second)
-            ImGui::ImageButton(ImTextureID(intptr_t(it->second)), {28, 28}, {0, 0}, {.5f, 1}, 0);
-        else
-            ImGui::Button(label, {0, 28});
+        ImGui::BeginDisabled(!enabled);
+        float u = enabled && ImGui::IsMouseHoveringRect(ImGui::GetCursorScreenPos(),
+                                                        {ImGui::GetCursorScreenPos().x + 28,
+                                                         ImGui::GetCursorScreenPos().y + 28})
+                      ? .5f
+                      : 0.f;
+        bool clicked = it->second ? ImGui::ImageButton(ImTextureID(intptr_t(it->second)), {28, 28},
+                                                       {u, 0}, {u + .5f, 1}, 0)
+                                  : ImGui::Button(label, {0, 28});
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s (unavailable)", label);
+            ImGui::SetTooltip("%s%s", label, enabled ? "" : " (unavailable)");
         ImGui::PopID();
+        return clicked;
     }
 };
 
 struct Workspace {
     ToolbarIcons icons;
+    Scene scene;
+    std::unique_ptr<Camera> view;
+    std::string message;
+    int fitPlane = -1;
+    ImVec2 edgePoint{};
+    bool load(const std::string &file) {
+        try {
+            auto source = text::read_file(file);
+            auto doc = entities::parse(source, file);
+            auto next = Scene::load(source, file, doc);
+            auto nextView = std::make_unique<Camera>();
+            nextView->upload(next, file);
+            scene = std::move(next);
+            view = std::move(nextView);
+            message = std::filesystem::path(file).filename().string() + "  /  " +
+                      std::to_string(scene.blocks.size()) + " brushes  /  " +
+                      std::to_string(scene.instances) + " prefabs  /  " +
+                      std::to_string(scene.missing) + " unresolved";
+            center();
+            SDL_Log("%s", message.c_str());
+            return true;
+        } catch (const std::exception &e) {
+            message = e.what();
+            SDL_Log("Open failed: %s", message.c_str());
+            return false;
+        }
+    }
+
+    bool openRequested = false;
+    ImVec2 project(const Vec3 &v) const {
+        return {v[planes[plane][0] - 'X'], -v[planes[plane][1] - 'X']};
+    }
+    void fitPlan(ImVec2 size) {
+        ImVec2 lo(FLT_MAX, FLT_MAX), hi(-FLT_MAX, -FLT_MAX);
+        auto include = [&](const Vec3 &v) {
+            auto p = project(v);
+            for (int i = 0; i < 2; i++) {
+                lo[i] = std::min(lo[i], p[i]);
+                hi[i] = std::max(hi[i], p[i]);
+            }
+        };
+        for (auto &line : scene.visible())
+            for (auto &v : line.edge)
+                include(v);
+        for (auto &m : scene.markers)
+            include(m.point);
+        if (lo.x <= hi.x) {
+            zoom = .88f * std::min(size.x / std::max(64.f, hi.x - lo.x),
+                                   size.y / std::max(64.f, hi.y - lo.y));
+            pan = {-(lo.x + hi.x) * zoom * .5f, -(lo.y + hi.y) * zoom * .5f};
+        }
+        zoom = std::clamp(zoom, .00001f, 128.f);
+        fitPlane = plane;
+    }
+    void plan(ImDrawList *list, ImVec2 origin, ImVec2 p, ImVec2 end, bool click) {
+        auto screen = [&](const Vec3 &v) {
+            auto q = project(v);
+            return ImVec2(origin.x + q.x * zoom, origin.y + q.y * zoom);
+        };
+        auto mouse = ImGui::GetIO().MousePos;
+        float best = 64;
+        int hit = -1;
+        auto test = [&](ImVec2 a, int owner) {
+            float dx = mouse.x - a.x, dy = mouse.y - a.y;
+            if (dx * dx + dy * dy < best) {
+                best = dx * dx + dy * dy;
+                hit = owner;
+            }
+        };
+        if (click) {
+            for (auto &m : scene.markers)
+                test(screen(m.point), m.owner);
+            if (hit < 0)
+                for (auto &l : scene.visible()) {
+                    auto a = screen(l.edge[0]), b = screen(l.edge[1]);
+                    test(a.x == b.x && a.y == b.y ? a : ImLineClosestPoint(a, b, mouse), l.owner);
+                }
+            scene.selected = scene.pick(hit, ImGui::GetIO().KeyShift);
+        }
+        auto active = IM_COL32(255, 181, 80, 255);
+        auto lines = scene.visible();
+        if (!lines.empty())
+            edgePoint = screen(lines.front().edge[0]);
+        for (auto &l : lines) {
+            auto a = screen(l.edge[0]), b = screen(l.edge[1]);
+            if (std::max(a.x, b.x) < p.x || std::min(a.x, b.x) > end.x ||
+                std::max(a.y, b.y) < p.y || std::min(a.y, b.y) > end.y)
+                continue;
+            bool selected = scene.highlighted(l.owner);
+            list->AddLine(a, b,
+                          selected ? active
+                          : l.mesh ? IM_COL32(97, 184, 157, 255)
+                                   : IM_COL32(163, 196, 218, 255),
+                          selected ? 2.f : 1.f);
+        }
+        for (auto &m : scene.markers) {
+            auto a = screen(m.point);
+            if (a.x < p.x || a.x > end.x || a.y < p.y || a.y > end.y)
+                continue;
+            bool selected = scene.highlighted(m.owner);
+            list->AddCircleFilled(a, selected ? 5.f : 2.f,
+                                  selected ? active : IM_COL32(223, 141, 172, 255));
+        }
+    }
+
     ImVec2 pan{};
     float zoom = 4;
     int plane = 0, step = 4;
@@ -84,6 +196,9 @@ struct Workspace {
     float units() const { return std::ldexp(.5f, step); }
     void nextView() { plane = (plane + 1) % 3; }
     void center() {
+        fitPlane = -1;
+        if (view)
+            view->fit();
         pan = {};
         zoom = 4;
     }
@@ -91,6 +206,8 @@ struct Workspace {
         auto &io = ImGui::GetIO();
         if (io.WantTextInput || io.KeyAlt || io.KeySuper || io.KeyCtrl)
             return;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+            scene.selected.clear();
         if (ImGui::IsKeyPressed(ImGuiKey_Home))
             center();
         if (ImGui::IsKeyPressed(ImGuiKey_0, false))
@@ -105,7 +222,7 @@ struct Workspace {
         if (ImGui::IsKeyPressed(ImGuiKey_RightBracket))
             step = std::min(step + 1, 10);
         if (ImGui::IsKeyPressed(ImGuiKey_Insert))
-            zoom = std::max(.125f, zoom / 1.2f);
+            zoom = std::max(.00001f, zoom / 1.2f);
         if (ImGui::IsKeyPressed(ImGuiKey_Delete))
             zoom = std::min(128.f, zoom * 1.2f);
     }
@@ -115,7 +232,8 @@ struct Workspace {
             return;
         if (ImGui::BeginMenu("File")) {
             ImGui::MenuItem("New Map", nullptr, false, false);
-            ImGui::MenuItem("Open ..", "Ctrl+O", false, false);
+            if (ImGui::MenuItem("Open ..", "Ctrl+O"))
+                openRequested = true;
             ImGui::MenuItem("Save", "Ctrl+S", false, false);
             ImGui::Separator();
             quit = ImGui::MenuItem("Exit");
@@ -126,10 +244,10 @@ struct Workspace {
                 ImGui::MenuItem(label, nullptr, false, false);
             ImGui::EndMenu();
         }
-        const bool view = ImGui::BeginMenu("View");
-        if (!view)
+        const bool viewMenu = ImGui::BeginMenu("View");
+        if (!viewMenu)
             viewPos = ImGui::GetItemRectMin();
-        if (view) {
+        if (viewMenu) {
             if (ImGui::MenuItem("Center", "Ctrl+End"))
                 center();
             if (ImGui::MenuItem("Next (XY, YZ, XZ)", "Ctrl+Tab"))
@@ -186,8 +304,10 @@ struct Workspace {
             struct Tool {
                 const char *icon, *label;
             };
-            static constexpr Tool tools[] = {{"open", "Open"},
-                                             {"save", "Save"},
+            ImGui::SameLine();
+            if (icons.button("open", "Open (Ctrl+O)", true))
+                openRequested = true;
+            static constexpr Tool tools[] = {{"save", "Save"},
                                              {},
                                              {"flip_x", "Flip X"},
                                              {"flip_y", "Flip Y"},
@@ -211,7 +331,7 @@ struct Workspace {
             for (auto &tool : tools) {
                 ImGui::SameLine();
                 if (tool.icon)
-                    icons.unavailable(tool.icon, tool.label);
+                    icons.button(tool.icon, tool.label);
                 else
                     ImGui::Dummy({9, 28});
             }
@@ -258,22 +378,26 @@ struct Workspace {
         menu();
         toolbar();
         layout();
-        for (auto name : {camera, filters, toolbox, textures, models, prefabs}) {
+        for (auto name : {filters, toolbox, textures, models, prefabs}) {
             if (ImGui::Begin(name))
-                ImGui::TextDisabled("No map loaded");
+                ImGui::TextDisabled("%s", view ? "Unavailable" : "No map loaded");
             ImGui::End();
         }
         if (ImGui::Begin(grid, nullptr, ImGuiWindowFlags_NoScrollbar)) {
 
             ImVec2 p = ImGui::GetCursorScreenPos(), size = ImGui::GetContentRegionAvail();
             if (size.x > 0 && size.y > 0) {
-                ImGui::InvisibleButton("##grid", size, ImGuiButtonFlags_MouseButtonMiddle);
-                if (ImGui::IsItemActive()) {
+                if (fitPlane != plane)
+                    fitPlan(size);
+                ImGui::InvisibleButton("##grid", size,
+                                       ImGuiButtonFlags_MouseButtonMiddle |
+                                           ImGuiButtonFlags_MouseButtonLeft);
+                if (ImGui::IsItemActive() && io.MouseDown[2]) {
                     pan.x += io.MouseDelta.x;
                     pan.y += io.MouseDelta.y;
                 }
                 if (ImGui::IsItemHovered())
-                    zoom = std::clamp(zoom * std::pow(1.2f, io.MouseWheel), .125f, 128.f);
+                    zoom = std::clamp(zoom * std::pow(1.2f, io.MouseWheel), .00001f, 128.f);
                 float spacing = units() * zoom;
                 while (spacing < 8)
                     spacing *= 2;
@@ -295,9 +419,17 @@ struct Workspace {
                         list->AddLine(a, b, i ? IM_COL32(c, c, c, 255) : color);
                     }
                 }
+                plan(list, origin, p, end, ImGui::IsItemClicked());
                 list->AddText({p.x + 10, p.y + 8}, IM_COL32_WHITE, planes[plane]);
                 list->PopClipRect();
             }
+        }
+        ImGui::End();
+        if (ImGui::Begin(camera, nullptr, ImGuiWindowFlags_NoScrollbar)) {
+            if (view)
+                view->draw(scene);
+            else
+                ImGui::TextDisabled("Open a map with Ctrl+O");
         }
         ImGui::End();
         if (ImGui::Begin(console)) {
@@ -305,6 +437,10 @@ struct Workspace {
             filter.Draw("Filter", -70);
             filterPos = ImGui::GetItemRectMin();
             ImGui::Separator();
+            if (!message.empty() && filter.PassFilter(message.c_str()))
+                ImGui::TextWrapped("%s", message.c_str());
+            if (view && !filter.IsActive())
+                ImGui::Text("Selected: %zu", scene.selected.size());
             const char *lines[] = {"IW3XO Radiant / Linux", "Dear ImGui " IMGUI_VERSION,
                                    SDL_GetCurrentVideoDriver(),
                                    reinterpret_cast<const char *>(glGetString(GL_RENDERER)),
