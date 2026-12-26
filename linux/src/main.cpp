@@ -1,6 +1,8 @@
 #include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
 #include "iw3xo/entities.hpp"
+#include "iw3xo/image.hpp"
+#include "iw3xo/iwi.hpp"
 #include "iw3xo/platform.hpp"
 #include "iw3xo/process.hpp"
 #include "iw3xo/text.hpp"
@@ -35,6 +37,9 @@ void help(std::ostream& output) {
         "  iw3xo-radiant effects info FILE\n"
         "  iw3xo-radiant effects validate FILE\n"
         "  iw3xo-radiant effects normalize FILE [-o OUTPUT]\n"
+        "  iw3xo-radiant textures info FILE\n"
+        "  iw3xo-radiant textures validate FILE\n"
+        "  iw3xo-radiant textures export FILE -o OUTPUT.tga [--mip N] [--face N] [--slice N]\n"
         "  iw3xo-radiant run [--cwd DIRECTORY] [--] PROGRAM [ARG ...]\n"
         "\n"
         "Entity indexes are 1-based. set edits in place unless -o is given.\n"
@@ -56,6 +61,17 @@ std::size_t entity_index(const std::string& value, std::size_t count) {
                                     std::to_string(count));
     }
     return index - 1;
+}
+
+std::size_t nonnegative_index(const std::string& value, const char* option) {
+    std::size_t result = 0;
+    const char* begin = value.data();
+    const char* end = begin + value.size();
+    const auto parsed = std::from_chars(begin, end, result);
+    if (parsed.ec != std::errc() || parsed.ptr != end) {
+        throw std::invalid_argument(std::string(option) + " requires a nonnegative integer");
+    }
+    return result;
 }
 
 std::string output_argument(int argc, char** argv, int start, int& next) {
@@ -356,6 +372,103 @@ int effects_command(int argc, char** argv) {
     return usage_error("unknown effects subcommand '" + command + "'");
 }
 
+int textures_command(int argc, char** argv) {
+    if (argc < 3) {
+        return usage_error("textures requires a subcommand");
+    }
+    const std::string command = argv[2];
+    if (command != "info" && command != "validate" && command != "export") {
+        return usage_error("unknown textures subcommand '" + command + "'");
+    }
+    if (argc < 4) {
+        return usage_error("textures " + command + " requires FILE");
+    }
+
+    const std::string path = argv[3];
+    const auto texture = iw3xo::iwi::read(path);
+    if (command == "info" || command == "validate") {
+        if (argc != 4) {
+            return usage_error("textures " + command + " does not accept extra arguments");
+        }
+        std::cout << path << ": OK (IWI v" << static_cast<unsigned>(texture.version)
+                  << ", " << iw3xo::iwi::format_name(texture.format) << ", "
+                  << texture.width << 'x' << texture.height;
+        if (texture.volume) {
+            std::cout << 'x' << texture.depth;
+        }
+        std::cout << ", " << (texture.cubemap ? "cubemap" : texture.volume ? "volume" : "2D")
+                  << ", " << texture.mip_levels.size() << " mip(s), "
+                  << iw3xo::iwi::face_count(texture) << " face(s))\n";
+        if (command == "info") {
+            for (std::size_t index = 0; index < texture.mip_levels.size(); ++index) {
+                const auto& mip = texture.mip_levels[index];
+                std::cout << "mip=" << index << " size=\"" << mip.width << 'x' << mip.height;
+                if (texture.volume) {
+                    std::cout << 'x' << mip.depth;
+                }
+                std::cout << "\" compressed=" << mip.compressed.size()
+                          << " decoded=" << mip.pixels.size() << '\n';
+            }
+        }
+        return 0;
+    }
+
+    std::size_t mip_index = 0;
+    std::size_t face_index = 0;
+    std::size_t slice_index = 0;
+    std::string output;
+    int next = 4;
+    while (next < argc) {
+        const std::string_view option(argv[next]);
+        if (option == "-o") {
+            output = output_argument(argc, argv, next, next);
+        } else if (option == "--mip" || option == "--face" || option == "--slice") {
+            if (next + 1 >= argc) {
+                return usage_error(std::string(option) + " requires a value");
+            }
+            const std::size_t value = nonnegative_index(argv[next + 1], argv[next]);
+            if (option == "--mip") {
+                mip_index = value;
+            } else if (option == "--face") {
+                face_index = value;
+            } else {
+                slice_index = value;
+            }
+            next += 2;
+        } else {
+            return usage_error("unknown textures export option");
+        }
+    }
+    if (output.empty()) {
+        return usage_error("textures export requires -o OUTPUT.tga");
+    }
+    if (mip_index >= texture.mip_levels.size()) {
+        throw std::invalid_argument("mip index is out of range");
+    }
+    if (face_index >= iw3xo::iwi::face_count(texture)) {
+        throw std::invalid_argument("cubemap face index is out of range");
+    }
+
+    const auto& mip = texture.mip_levels[mip_index];
+    const std::size_t slices = texture.volume ? mip.depth : 1;
+    if (slice_index >= slices) {
+        throw std::invalid_argument("volume slice index is out of range");
+    }
+    if (!texture.volume && slice_index != 0) {
+        throw std::invalid_argument("--slice is only valid for volume textures");
+    }
+
+    const std::size_t pixel_count = static_cast<std::size_t>(mip.width) * mip.height;
+    const std::size_t slice = face_index * slices + slice_index;
+    const std::size_t offset = slice * pixel_count * 4;
+    if (offset > mip.pixels.size() || pixel_count * 4 > mip.pixels.size() - offset) {
+        throw std::runtime_error("decoded IWI pixel buffer is inconsistent");
+    }
+    iw3xo::image::tga_write(output, mip.width, mip.height, mip.pixels.data() + offset,
+                            pixel_count, 4, 4);
+    return 0;
+}
+
 int run_command(int argc, char** argv) {
     std::string working_directory;
     int index = 2;
@@ -422,6 +535,9 @@ int main(int argc, char** argv) {
         }
         if (command == "effects") {
             return effects_command(argc, argv);
+        }
+        if (command == "textures") {
+            return textures_command(argc, argv);
         }
         if (command == "run") {
             return run_command(argc, argv);

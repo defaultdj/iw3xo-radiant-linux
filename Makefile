@@ -24,6 +24,7 @@ CORE_SOURCES := \
 	linux/src/brushes.cpp \
 	linux/src/effects.cpp \
 	linux/src/image.cpp \
+	linux/src/iwi.cpp \
 	linux/src/math.cpp \
 	linux/src/platform.cpp \
 	linux/src/process.cpp

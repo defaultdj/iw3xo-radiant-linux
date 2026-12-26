@@ -22,6 +22,14 @@
   - diagnostics работают без запущенной игры и регистрации материалов.
 - **POSIX process runner**: прямые `fork`/`execvp`, раздельная передача аргументов без shell, объединённый stdout/stderr, working directory и код завершения.
 - **Portable primitives**: строковые утилиты, XDG paths, math/quaternion helpers и uncompressed TGA export.
+- **Нативный reader/decoder IWI v6**: проверка magic/version, размеров mip-chain и picmip file-size
+  entries, защита от переполнения размеров и ограничение выделяемой памяти. Поддерживаются
+  uncompressed BGR/BGRA, luminance, luminance-alpha и alpha, а также DXT1/BC1, DXT3/BC2,
+  DXT5/BC3 и DXN/BC5. Decoded pixels имеют единый BGRA формат; mip-levels хранятся в порядке
+  mip 0 → smallest, а на диске chain записан в обратном порядке. Поддержаны cubemap faces и
+  volume slices; export в TGA сохраняет alpha.
+- **Явное ограничение формата**: wavelet IWI (`0x06`–`0x0A`) пока отклоняется с понятной ошибкой,
+  а не декодируется неправильно. BSP, xmodel и renderer preview остаются отдельными задачами.
 
 ### Конвенция нормалей плоскостей
 
@@ -69,11 +77,21 @@ build/linux/iw3xo-radiant effects validate effect.efx
 build/linux/iw3xo-radiant effects info effect.efx
 build/linux/iw3xo-radiant effects normalize effect.efx -o normalized.efx
 
+# IWI v6 текстуры
+build/linux/iw3xo-radiant textures validate image.iwi
+build/linux/iw3xo-radiant textures info image.iwi
+build/linux/iw3xo-radiant textures export image.iwi -o image.tga
+build/linux/iw3xo-radiant textures export image.iwi -o mip2.tga --mip 2
+build/linux/iw3xo-radiant textures export cubemap.iwi -o face3.tga --face 3
+build/linux/iw3xo-radiant textures export volume.iwi -o slice1.tga --slice 1
+
 # Запуск native compiler/tool без shell
 build/linux/iw3xo-radiant run --cwd /path/to/work -- /path/to/compiler arg1 arg2
 ```
 
 Индексы entities в CLI **1-based**. `entities set` изменяет файл на месте, если не указан `-o`.
+Индексы `--mip`, `--face` и `--slice` в `textures export` **0-based**. По умолчанию
+export выбирает mip 0, face 0 и slice 0; для 2D-текстуры `--slice` допустим только со значением 0.
 
 ## feature matrix
 
@@ -84,12 +102,13 @@ build/linux/iw3xo-radiant run --cwd /path/to/work -- /path/to/compiler arg1 arg2
 | `iwfx` text parsing и normalization | Да | Не conversion в игровой binary format |
 | External process execution | Да | Нативные программы; `.bat` не исполняются directly |
 | TGA и math primitives | Да | Библиотека core |
+| IWI v6 decoding и TGA export | Да | DXT1/3/5, DXN/BC5 и uncompressed; wavelet отклоняется |
 | ImGui/MFC graphical editor | Нет | Требуется отдельный SDL/GLFW + OpenGL/Vulkan frontend |
 | D3D9 renderer и game view | Нет | Нужен native renderer/backend |
 | Injection, hooks и memory access | Нет | Windows-specific; не эмулируется через Wine |
 | Live-link, dvars и game console | Нет | Нужен protocol/client backend |
 | PhysX movement/prefabs | Нет | Нужен Linux PhysX или замена physics backend |
-| BSP/model/texture preview | Нет | Нужны loaders и renderer |
+| BSP/model/texture preview | Нет | IWI decoder есть, но BSP/xmodel loaders и renderer ещё не портированы |
 | CreateFX conversion | Нет | Нужен conversion backend, не только text parser |
 | Discord/WinHTTP updater | Нет | Отдельные native integrations |
 
@@ -120,4 +139,8 @@ build/linux/iw3xo-radiant run --cwd /path/to/work -- /path/to/compiler arg1 arg2
 make check
 ```
 
-Тесты используют реальные файлы из `assets/` и дополнительно проверяют malformed input, escaped strings, graph/trail validation, process exit codes и atomic writes. Linux workflow `.github/workflows/build-linux.yml` собирает binary и запускает те же проверки в GitHub Actions.
+Тесты используют реальные файлы из `assets/`, включая mipmapped DXT5 и cubemap DXT1 IWI,
+и дополнительно проверяют synthetic pixels для всех поддерживаемых format family, malformed
+containers, escaped strings, graph/trail validation, process exit codes и atomic writes.
+Linux workflow `.github/workflows/build-linux.yml` собирает binary и запускает те же проверки
+в GitHub Actions.

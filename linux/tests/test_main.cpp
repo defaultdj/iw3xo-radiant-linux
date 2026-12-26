@@ -2,6 +2,7 @@
 #include "iw3xo/effects.hpp"
 #include "iw3xo/entities.hpp"
 #include "iw3xo/image.hpp"
+#include "iw3xo/iwi.hpp"
 #include "iw3xo/math.hpp"
 #include "iw3xo/process.hpp"
 #include "iw3xo/text.hpp"
@@ -14,6 +15,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <unistd.h>
@@ -87,6 +89,249 @@ void test_text_and_entities() {
         parse_failed = true;
     }
     CHECK(parse_failed);
+}
+
+void put_u16(std::string& output, std::size_t offset, std::uint16_t value) {
+    output[offset] = static_cast<char>(value & 0xffU);
+    output[offset + 1] = static_cast<char>((value >> 8U) & 0xffU);
+}
+
+void put_u32(std::string& output, std::size_t offset, std::uint32_t value) {
+    for (unsigned index = 0; index < 4; ++index) {
+        output[offset + index] = static_cast<char>((value >> (index * 8U)) & 0xffU);
+    }
+}
+
+std::size_t test_iwi_compressed_size(iw3xo::iwi::Format format, std::uint32_t width,
+                                     std::uint32_t height, std::uint32_t depth) {
+    using iw3xo::iwi::Format;
+    if (format == Format::dxt1) {
+        return ((width + 3) / 4) * ((height + 3) / 4) * depth * 8;
+    }
+    if (format == Format::dxt3 || format == Format::dxt5 || format == Format::dxn) {
+        return ((width + 3) / 4) * ((height + 3) / 4) * depth * 16;
+    }
+    std::size_t bytes_per_pixel = 1;
+    if (format == Format::rgba8) {
+        bytes_per_pixel = 4;
+    } else if (format == Format::rgb8) {
+        bytes_per_pixel = 3;
+    } else if (format == Format::luminance_alpha) {
+        bytes_per_pixel = 2;
+    }
+    return static_cast<std::size_t>(width) * height * depth * bytes_per_pixel;
+}
+
+// Builds a small, valid v6 container. Levels are supplied in mip-0-first
+// order, while the file stores the chain in reverse order.
+std::string make_iwi(iw3xo::iwi::Format format, std::uint8_t flags,
+                     std::uint32_t width, std::uint32_t height, std::uint32_t depth,
+                     const std::vector<std::vector<std::uint8_t>>& levels) {
+    std::string output(28, '\0');
+    output[0] = 'I';
+    output[1] = 'W';
+    output[2] = 'i';
+    output[3] = 6;
+    output[4] = static_cast<char>(format);
+    output[5] = static_cast<char>(flags);
+    put_u16(output, 6, static_cast<std::uint16_t>(width));
+    put_u16(output, 8, static_cast<std::uint16_t>(height));
+    put_u16(output, 10, static_cast<std::uint16_t>(depth));
+
+    const std::size_t faces = (flags & 0x04U) != 0 ? 6 : 1;
+    std::size_t file_size = output.size();
+    for (std::size_t reverse = levels.size(); reverse-- > 0;) {
+        const std::size_t level = reverse;
+        const std::uint32_t mip_width = std::max(1U, width >> level);
+        const std::uint32_t mip_height = std::max(1U, height >> level);
+        const std::uint32_t mip_depth = (flags & 0x08U) != 0
+                                            ? std::max(1U, depth >> level)
+                                            : 1;
+        const std::size_t expected_size =
+            test_iwi_compressed_size(format, mip_width, mip_height, mip_depth) * faces;
+        CHECK(levels[level].size() == expected_size);
+        file_size += expected_size;
+        if (level < 4) {
+            put_u32(output, 12 + level * 4, static_cast<std::uint32_t>(file_size));
+        }
+    }
+    for (std::size_t reverse = levels.size(); reverse-- > 0;) {
+        output.append(reinterpret_cast<const char*>(levels[reverse].data()),
+                      levels[reverse].size());
+    }
+    return output;
+}
+
+void expect_iwi_error(const std::string& source, const std::string& message) {
+    bool failed = false;
+    try {
+        static_cast<void>(iw3xo::iwi::parse(source, "synthetic.iwi"));
+    } catch (const std::exception& error) {
+        failed = std::string(error.what()).find(message) != std::string::npos;
+    }
+    CHECK(failed);
+}
+
+void test_iwi_decoding() {
+    using iw3xo::iwi::Format;
+    const auto check_single = [](Format format, std::vector<std::uint8_t> payload,
+                                 std::vector<std::uint8_t> expected) {
+        const auto texture = iw3xo::iwi::parse(
+            make_iwi(format, 0x02, 1, 1, 1, {std::move(payload)}), "single.iwi");
+        CHECK(texture.format == format);
+        CHECK(texture.mip_levels.size() == 1);
+        CHECK((texture.mip_levels[0].pixels == expected));
+    };
+
+    // IWI's 32-bit uncompressed formats are BGR/BGRA in byte order.
+    check_single(Format::rgba8, {0x11, 0x22, 0x33, 0x44},
+                 {0x11, 0x22, 0x33, 0x44});
+    check_single(Format::rgb8, {1, 2, 3}, {1, 2, 3, 255});
+    check_single(Format::luminance_alpha, {7, 9}, {7, 7, 7, 9});
+    check_single(Format::luminance, {7}, {7, 7, 7, 255});
+    check_single(Format::alpha, {7}, {0, 0, 0, 7});
+
+    // DXT1 four-color interpolation and the one-bit-alpha mode.
+    const auto four_color = iw3xo::iwi::parse(
+        make_iwi(Format::dxt1, 0x02, 4, 4, 1,
+                 {{0x00, 0xf8, 0x1f, 0x00, 0x0e, 0, 0, 0}}),
+        "dxt1.iwi");
+    CHECK(four_color.mip_levels[0].pixels.size() == 4 * 4 * 4);
+    CHECK((std::vector<std::uint8_t>(four_color.mip_levels[0].pixels.begin(),
+                                     four_color.mip_levels[0].pixels.begin() + 4) ==
+           std::vector<std::uint8_t>{85, 0, 170, 255}));
+    CHECK((std::vector<std::uint8_t>(four_color.mip_levels[0].pixels.begin() + 4,
+                                     four_color.mip_levels[0].pixels.begin() + 8) ==
+           std::vector<std::uint8_t>{170, 0, 85, 255}));
+
+    const auto one_bit_alpha = iw3xo::iwi::parse(
+        make_iwi(Format::dxt1, 0x02, 4, 4, 1,
+                 {{0, 0, 0xff, 0xff, 3, 0, 0, 0}}),
+        "dxt1-alpha.iwi");
+    CHECK((std::vector<std::uint8_t>(one_bit_alpha.mip_levels[0].pixels.begin(),
+                                     one_bit_alpha.mip_levels[0].pixels.begin() + 4) ==
+           std::vector<std::uint8_t>{0, 0, 0, 0}));
+    CHECK((std::vector<std::uint8_t>(one_bit_alpha.mip_levels[0].pixels.begin() + 4,
+                                     one_bit_alpha.mip_levels[0].pixels.begin() + 8) ==
+           std::vector<std::uint8_t>{0, 0, 0, 255}));
+
+    // DXT3 stores four-bit alpha nibbles before its color block.
+    std::vector<std::uint8_t> dxt3(16, 0);
+    dxt3[0] = 0xf0;
+    dxt3[1] = 0x88;
+    for (std::size_t index = 2; index < 8; ++index) {
+        dxt3[index] = 0x88;
+    }
+    dxt3[8] = 0x00;
+    dxt3[9] = 0xf8;
+    dxt3[10] = 0x1f;
+    const auto dxt3_texture = iw3xo::iwi::parse(
+        make_iwi(Format::dxt3, 0x02, 4, 4, 1, {dxt3}), "dxt3.iwi");
+    CHECK((std::vector<std::uint8_t>(dxt3_texture.mip_levels[0].pixels.begin(),
+                                     dxt3_texture.mip_levels[0].pixels.begin() + 12) ==
+           std::vector<std::uint8_t>{0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 136}));
+
+    // DXN/BC5 uses the first alpha block for red and the second for green.
+    std::vector<std::uint8_t> dxn(16, 0);
+    dxn[0] = 255;
+    dxn[8] = 255;
+    const auto dxn_texture = iw3xo::iwi::parse(
+        make_iwi(Format::dxn, 0x02, 4, 4, 1, {dxn}), "dxn.iwi");
+    CHECK((std::vector<std::uint8_t>(dxn_texture.mip_levels[0].pixels.begin(),
+                                     dxn_texture.mip_levels[0].pixels.begin() + 4) ==
+           std::vector<std::uint8_t>{0, 255, 255, 255}));
+
+    // Volume slices and cubemap faces retain their deterministic order.
+    const auto volume = iw3xo::iwi::parse(
+        make_iwi(Format::rgb8, 0x0a, 2, 1, 2,
+                 {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}}),
+        "volume.iwi");
+    CHECK(volume.volume && !volume.cubemap);
+    CHECK(volume.mip_levels[0].depth == 2);
+    CHECK(volume.mip_levels[0].pixels.size() == 16);
+    CHECK((std::vector<std::uint8_t>(volume.mip_levels[0].pixels.begin() + 12,
+                                     volume.mip_levels[0].pixels.end()) ==
+           std::vector<std::uint8_t>{10, 11, 12, 255}));
+
+    std::vector<std::uint8_t> cube_payload;
+    for (std::uint8_t face = 0; face < 6; ++face) {
+        cube_payload.insert(cube_payload.end(),
+                            {face, static_cast<std::uint8_t>(face + 1),
+                             static_cast<std::uint8_t>(face + 2), 255});
+    }
+    const auto cube = iw3xo::iwi::parse(
+        make_iwi(Format::rgba8, 0x06, 1, 1, 1, {cube_payload}), "cube.iwi");
+    CHECK(cube.cubemap && iw3xo::iwi::face_count(cube) == 6);
+    CHECK(cube.mip_levels[0].pixels.size() == 24);
+    CHECK((std::vector<std::uint8_t>(cube.mip_levels[0].pixels.begin() + 20,
+                                     cube.mip_levels[0].pixels.end()) ==
+           std::vector<std::uint8_t>{5, 6, 7, 255}));
+
+    // A non-square, non-multiple-of-four chain checks mip dimensions and
+    // clipped edge blocks without reading beyond the compressed payload.
+    const std::vector<std::uint8_t> block{0x00, 0xf8, 0x1f, 0x00, 0, 0, 0, 0};
+    std::vector<std::uint8_t> mip0 = block;
+    mip0.insert(mip0.end(), block.begin(), block.end());
+    const auto mipmapped = iw3xo::iwi::parse(
+        make_iwi(Format::dxt1, 0, 5, 3, 1, {mip0, block, block}), "mips.iwi");
+    CHECK(mipmapped.mip_levels.size() == 3);
+    CHECK(mipmapped.mip_levels[0].width == 5 && mipmapped.mip_levels[0].height == 3);
+    CHECK(mipmapped.mip_levels[0].compressed.size() == 16);
+    CHECK(mipmapped.mip_levels[1].width == 2 && mipmapped.mip_levels[1].height == 1);
+    CHECK(mipmapped.mip_levels[1].compressed.size() == 8);
+    CHECK(mipmapped.mip_levels[2].width == 1 && mipmapped.mip_levels[2].height == 1);
+    CHECK(mipmapped.mip_levels[0].pixels.size() == 5 * 3 * 4);
+}
+
+void test_iwi_errors() {
+    using iw3xo::iwi::Format;
+    const auto valid = make_iwi(Format::rgba8, 0x02, 1, 1, 1,
+                                {{1, 2, 3, 4}});
+    expect_iwi_error("", "truncated");
+    expect_iwi_error("not an iwi", "magic");
+    auto wrong_version = valid;
+    wrong_version[3] = 5;
+    expect_iwi_error(wrong_version, "version");
+    expect_iwi_error(valid.substr(0, 27), "header");
+    expect_iwi_error(valid.substr(0, valid.size() - 1), "truncated");
+    expect_iwi_error(valid + "trailing", "trailing");
+
+    auto wavelet = valid;
+    wavelet[4] = 0x06;
+    expect_iwi_error(wavelet, "unsupported");
+    auto bad_size = valid;
+    bad_size[12] = 0;
+    expect_iwi_error(bad_size, "file size");
+    auto zero_width = valid;
+    zero_width[6] = 0;
+    zero_width[7] = 0;
+    expect_iwi_error(zero_width, "nonzero");
+    auto conflicting = valid;
+    conflicting[5] = 0x0e; // cubemap + volume + no mipmaps
+    expect_iwi_error(conflicting, "mutually exclusive");
+}
+
+void test_repository_iwi() {
+    const auto arrow = iw3xo::iwi::read("assets/bin/IW3xRadiant/images/arrow_down.iwi");
+    CHECK(arrow.format == iw3xo::iwi::Format::dxt5);
+    CHECK(arrow.width == 256 && arrow.height == 128);
+    CHECK(arrow.mip_levels.size() == 1);
+    CHECK(arrow.mip_levels[0].compressed.size() == 32768);
+    CHECK(arrow.mip_levels[0].pixels.size() == 256 * 128 * 4);
+
+    const auto folder = iw3xo::iwi::read("assets/bin/IW3xRadiant/images/folder.iwi");
+    CHECK(folder.mip_levels.size() == 10);
+    CHECK(folder.mip_levels[0].width == 512);
+    CHECK(folder.mip_levels[9].width == 1 && folder.mip_levels[9].height == 1);
+    CHECK(folder.mip_levels[0].compressed.size() == 262144);
+    CHECK(folder.mip_levels[9].compressed.size() == 16);
+
+    const auto cube = iw3xo::iwi::read(
+        "assets/bin/IW3xRadiant/images/_default_cubemap.iwi");
+    CHECK(cube.format == iw3xo::iwi::Format::dxt1);
+    CHECK(cube.cubemap && iw3xo::iwi::face_count(cube) == 6);
+    CHECK(cube.mip_levels[0].compressed.size() == 786432);
+    CHECK(cube.mip_levels[0].pixels.size() == 6 * 512 * 512 * 4);
 }
 
 void test_repository_map() {
@@ -528,6 +773,9 @@ int main() {
         {"atomic files", test_atomic_files},
         {"file safety", test_file_safety},
         {"math and TGA", test_math_and_tga},
+        {"IWI decoding", test_iwi_decoding},
+        {"IWI errors", test_iwi_errors},
+        {"repository IWI", test_repository_iwi},
     };
 
     int failed = 0;
