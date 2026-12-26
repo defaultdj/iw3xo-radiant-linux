@@ -37,7 +37,23 @@ std::vector<float> parse_vector(const std::string& value, std::size_t dimensions
 
 } // namespace
 
+namespace {
+
+// Binary assets (.bsp, .iwi, .xmodel, .ff) contain long NUL-padded fields, and
+// the lexer used to walk them as text: a real .xmodel failed with a misleading
+// "unterminated quoted string" instead of saying the file is not an iwmap.
+void require_text(std::string_view source, const std::string& source_name) {
+    const std::size_t probe = std::min<std::size_t>(source.size(), 65536);
+    if (std::string_view(source.data(), probe).find('\0') != std::string_view::npos) {
+        throw text::ParseError(source_name, 1, 1,
+                               "file contains binary data (NUL bytes), not an iwmap");
+    }
+}
+
+} // namespace
+
 Document parse(const std::string& source, const std::string& source_name) {
+    require_text(source, source_name);
     const auto tokens = text::Lexer(source, source_name).tokenize();
     Document document;
     std::size_t index = 0;

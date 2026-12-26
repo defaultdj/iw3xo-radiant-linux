@@ -994,6 +994,22 @@ void test_map_detection() {
         "spawn point\n*/\n")));
     CHECK(!entities::looks_like_map(entities::parse("")));
 
+    // Binary assets carry NUL-padded fields and used to be lexed as map text,
+    // which produced a misleading "unterminated quoted string" for a real
+    // .xmodel. They are now rejected as binary before tokenising.
+    const auto expect_binary = [](const std::string& bytes) {
+        bool failed = false;
+        try {
+            static_cast<void>(entities::parse(bytes, "binary"));
+        } catch (const text::ParseError& error) {
+            failed = std::string(error.what()).find("binary") != std::string::npos;
+        }
+        CHECK(failed);
+    };
+    expect_binary(std::string("\x19\x00\x00\x99\xa6\x71\xc1", 7));   // .xmodel v25
+    expect_binary(std::string("IW\x69\x06\x0d\x00", 6));                // .iwi v6
+    expect_binary(std::string("IBSP\x16\x00\x00\x00", 8));              // .d3dbsp v22
+
     // A header or a classname/def property marks a real document, and an
     // entity fragment produced by 'entities extract' stays valid.
     CHECK(entities::looks_like_map(entities::parse("iwmap 4\n{\n}\n")));
