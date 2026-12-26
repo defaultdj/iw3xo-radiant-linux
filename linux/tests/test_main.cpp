@@ -1,0 +1,308 @@
+#include "iw3xo/effects.hpp"
+#include "iw3xo/entities.hpp"
+#include "iw3xo/image.hpp"
+#include "iw3xo/math.hpp"
+#include "iw3xo/process.hpp"
+#include "iw3xo/text.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <unistd.h>
+
+namespace {
+
+void check(bool condition, const char* expression, int line) {
+    if (!condition) {
+        throw std::runtime_error("check failed at line " + std::to_string(line) +
+                                 ": " + expression);
+    }
+}
+
+#define CHECK(expression) check(static_cast<bool>(expression), #expression, __LINE__)
+
+class TemporaryDirectory {
+public:
+    TemporaryDirectory() {
+        path_ = std::filesystem::temp_directory_path() /
+                ("iw3xo-native-tests-" + std::to_string(::getpid()));
+        std::filesystem::remove_all(path_);
+        std::filesystem::create_directories(path_);
+    }
+    ~TemporaryDirectory() { std::filesystem::remove_all(path_); }
+    const std::filesystem::path& path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+void test_text_and_entities() {
+    using namespace iw3xo;
+    CHECK(text::starts_with("radiant", "rad"));
+    CHECK(text::ends_with("radiant", "ant"));
+    CHECK(text::iequals("IwFx", "iwfx"));
+    CHECK(!text::iequals("iwfx", "iwmap"));
+
+    std::string value = "a/b";
+    text::replace_all(value, "/", "\\");
+    CHECK(value == "a\\b");
+    CHECK(text::quote("a\"b\\c\n") == "\"a\\\"b\\\\c\\n\"");
+    CHECK(text::json_escape("a\n\"") == "a\\n\\\"");
+
+    const std::string source =
+        "iwmap 4\n"
+        "// global data\n"
+        "{\n"
+        "  \"classname\" \"worldspawn\"\n"
+        "  \"message\" \"a \\\"quoted\\\" value \\\\ path\"\n"
+        "  /* a comment with { braces } */\n"
+        "}\n";
+    const auto document = entities::parse(source, "test.map");
+    CHECK(document.has_map_header);
+    CHECK(document.version == 4);
+    CHECK(document.entities.size() == 1);
+    CHECK(entities::property(document.entities[0], "classname") == "worldspawn");
+    CHECK(entities::property(document.entities[0], "message") ==
+          "a \"quoted\" value \\ path");
+
+    const auto changed = entities::set_property(source, document, 0, "new_key",
+                                                 "line1\nline2");
+    const auto changed_document = entities::parse(changed, "changed.map");
+    CHECK(entities::property(changed_document.entities[0], "new_key") ==
+          "line1\nline2");
+    CHECK(changed.find("/* a comment with { braces } */") != std::string::npos);
+
+    bool parse_failed = false;
+    try {
+        static_cast<void>(entities::parse("{ \"key\" \"value\"", "bad.map"));
+    } catch (const text::ParseError&) {
+        parse_failed = true;
+    }
+    CHECK(parse_failed);
+}
+
+void test_repository_map() {
+    const std::string path = "assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map";
+    const auto source = iw3xo::text::read_file(path);
+    const auto document = iw3xo::entities::parse(source, path);
+    CHECK(document.entities.size() == 17);
+    CHECK(document.entities[0].brush_count == 0);
+    CHECK(document.entities[1].brush_count == 1);
+    CHECK(iw3xo::entities::property(document.entities[1], "targetname") == "dynbrush01");
+
+    const std::string new_name = "changed \"name\"";
+    const auto changed = iw3xo::entities::set_property(source, document, 1, "targetname",
+                                                        new_name);
+    const auto changed_document = iw3xo::entities::parse(changed, path);
+    CHECK(iw3xo::entities::property(changed_document.entities[1], "targetname") == new_name);
+    CHECK(changed.find("contents detail;") != std::string::npos);
+    CHECK(changed_document.entities[1].brush_count == 1);
+
+    const auto added = iw3xo::entities::set_property(source, document, 1, "new_key", "value");
+    const auto added_document = iw3xo::entities::parse(added, path);
+    CHECK(iw3xo::entities::property(added_document.entities[1], "new_key") == "value");
+    CHECK(added_document.entities[1].brush_count == 1);
+    const auto added_to_world = iw3xo::entities::set_property(source, document, 0, "new_key", "value");
+    CHECK(iw3xo::entities::property(iw3xo::entities::parse(added_to_world).entities[0],
+                                    "new_key") == "value");
+
+    const auto extracted = iw3xo::entities::extract(source, document);
+    CHECK(extracted.find("iwmap") == std::string::npos);
+    CHECK(extracted.find("classname") != std::string::npos);
+}
+
+void test_script_models() {
+    const std::string source =
+        "iwmap 4\n"
+        "{\n\"classname\" \"script_model\"\n\"model\" \"models/test.xmodel\"\n"
+        "\"origin\" \"1 2 3\"\n\"angles\" \"4 5 6\"\n}\n"
+        "{\n\"classname\" \"dyn_model\"\n\"model\" \"models/dyn.xmodel\"\n}\n"
+        "{\n\"classname\" \"script_model\"\n\"model\" \"*16\"\n}\n"
+        "{\n\"classname\" \"script_model\"\n\"model\" \"excluded\"\n"
+        "\"script_exploder\" \"1\"\n}\n";
+    const auto document = iw3xo::entities::parse(source);
+    const auto regular = iw3xo::entities::script_models(document);
+    CHECK(regular.size() == 1);
+    CHECK(regular[0].model == "models/test.xmodel");
+    CHECK(regular[0].origin[2] == 3.0F);
+    const auto with_dynamic = iw3xo::entities::script_models(document, true);
+    CHECK(with_dynamic.size() == 2);
+    CHECK(with_dynamic[1].dynamic);
+}
+
+void test_repository_effect() {
+    const std::string path = "assets/bin/IW3xRadiant/fx/iw3xradiant_def.efx";
+    const auto source = iw3xo::text::read_file(path);
+    const auto document = iw3xo::effects::parse(source, path);
+    CHECK(document.version == 2);
+    CHECK(document.elements.size() == 2);
+    const auto diagnostics = iw3xo::effects::validate(document);
+    for (const auto& diagnostic : diagnostics) {
+        if (!diagnostic.warning) {
+            std::cerr << path << ":" << diagnostic.line << ":" << diagnostic.column
+                      << ": " << diagnostic.message << '\n';
+        }
+    }
+    CHECK(std::none_of(diagnostics.begin(), diagnostics.end(),
+                       [](const auto& diagnostic) { return !diagnostic.warning; }));
+
+    const auto normalized = iw3xo::effects::normalize(document);
+    const auto reparsed = iw3xo::effects::parse(normalized, "normalized.efx");
+    CHECK(iw3xo::effects::normalize(reparsed) == normalized);
+    const auto normalized_diagnostics = iw3xo::effects::validate(reparsed);
+    CHECK(std::none_of(normalized_diagnostics.begin(), normalized_diagnostics.end(),
+                       [](const auto& diagnostic) { return !diagnostic.warning; }));
+}
+
+void test_effect_types_and_errors() {
+    const std::string source =
+        "iwfx 2\n"
+        "{\n"
+        " name \"trail\";\n"
+        " flags spawnRelative;\n"
+        " trailDef { 0 0 0 1 1 0.5 } { 0 1 };\n"
+        " trail { \"material\" };\n"
+        "}\n"
+        "{\n"
+        " name \"light\";\n"
+        " light;\n"
+        "}\n";
+    const auto document = iw3xo::effects::parse(source);
+    const auto diagnostics = iw3xo::effects::validate(document);
+    CHECK(std::none_of(diagnostics.begin(), diagnostics.end(),
+                       [](const auto& diagnostic) { return !diagnostic.warning; }));
+
+    const std::string bad =
+        "iwfx 2\n{\n name \"bad\";\n flags notAFlag;\n"
+        " billboardSprite { \"material\" };\n}\n";
+    const auto bad_document = iw3xo::effects::parse(bad);
+    const auto bad_diagnostics = iw3xo::effects::validate(bad_document);
+    CHECK(std::any_of(bad_diagnostics.begin(), bad_diagnostics.end(),
+                      [](const auto& diagnostic) { return !diagnostic.warning; }));
+
+    bool parse_failed = false;
+    try {
+        static_cast<void>(iw3xo::effects::parse("iwfx 2 { name \"x\";", "bad.efx"));
+    } catch (const iw3xo::text::ParseError&) {
+        parse_failed = true;
+    }
+    CHECK(parse_failed);
+}
+
+void test_process() {
+    const auto echo = iw3xo::process::run({"/bin/echo", "hello world"});
+    CHECK(echo.exit_code == 0);
+    CHECK(echo.output == "hello world\n");
+
+    const auto failure = iw3xo::process::run(
+        {"/bin/sh", "-c", "printf out; printf err >&2; exit 7"});
+    CHECK(failure.exit_code == 7);
+    CHECK(failure.output.find("out") != std::string::npos);
+    CHECK(failure.output.find("err") != std::string::npos);
+
+    const auto missing = iw3xo::process::run({"/definitely/not/a/real/program"});
+    CHECK(missing.exit_code == 127);
+    CHECK(missing.output.find("cannot execute") != std::string::npos);
+
+    TemporaryDirectory temporary;
+    iw3xo::process::Options options;
+    options.working_directory = temporary.path().string();
+    const auto pwd = iw3xo::process::run({"/bin/pwd"}, options);
+    CHECK(pwd.exit_code == 0);
+    CHECK(pwd.output.find(temporary.path().string()) != std::string::npos);
+}
+
+void test_atomic_files() {
+    TemporaryDirectory temporary;
+    const auto path = temporary.path() / "binary.dat";
+    const std::string contents("a\0b\n", 4);
+    iw3xo::text::write_file_atomic(path.string(), contents);
+    CHECK(iw3xo::text::read_file(path.string()) == contents);
+    iw3xo::text::write_file_atomic(path.string(), "replacement");
+    CHECK(iw3xo::text::read_file(path.string()) == "replacement");
+}
+
+void test_math_and_tga() {
+    using namespace iw3xo;
+    math::Vec3 vector{3.0F, 4.0F, 0.0F};
+    CHECK(math::length(vector) == 5.0F);
+    CHECK(math::normalize(vector) == 5.0F);
+    CHECK(std::abs(vector[0] - 0.6F) < 0.0001F);
+    CHECK(std::abs(vector[1] - 0.8F) < 0.0001F);
+    const auto cross = math::cross(math::Vec3{1.0F, 0.0F, 0.0F},
+                                   math::Vec3{0.0F, 1.0F, 0.0F});
+    CHECK((cross == math::Vec3{0.0F, 0.0F, 1.0F}));
+
+    const float angle = math::radians(90.0F) * 0.5F;
+    const math::Quat quaternion{0.0F, 0.0F, std::sin(angle), std::cos(angle)};
+    const auto rotated = math::rotate(math::Vec3{1.0F, 0.0F, 0.0F}, quaternion);
+    CHECK(std::abs(rotated[0]) < 0.0001F);
+    CHECK(std::abs(rotated[1] - 1.0F) < 0.0001F);
+    const auto axis = math::quaternion_to_axis(quaternion);
+    const auto roundtrip = math::axis_to_quaternion(axis);
+    CHECK(std::abs(roundtrip[2] - quaternion[2]) < 0.0001F);
+    CHECK(std::abs(roundtrip[3] - quaternion[3]) < 0.0001F);
+
+    math::Vec3 forward{};
+    math::angle_vectors(math::Vec3{0.0F, 90.0F, 0.0F}, &forward);
+    CHECK(std::abs(forward[0]) < 0.0001F);
+    CHECK(std::abs(forward[1] - 1.0F) < 0.0001F);
+    CHECK(math::pack_float(0.0F) == 0);
+    CHECK(math::pack_float(1.0F) == 255);
+    CHECK(math::pack_float(2.0F) == 255);
+    CHECK(math::pack_float(std::numeric_limits<float>::quiet_NaN()) == 0);
+    CHECK(math::pack_float(std::numeric_limits<float>::infinity()) == 255);
+    CHECK(math::unpack_float(255) == 1.0F);
+
+    const std::uint8_t pixels[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    const auto bytes = image::tga_bytes(2, 1, pixels, 2);
+    CHECK(bytes.size() == 24);
+    CHECK(bytes[2] == 2 && bytes[12] == 2 && bytes[16] == 24 && bytes[17] == 0x20);
+    CHECK(bytes[18] == 1 && bytes[19] == 2 && bytes[20] == 3);
+    CHECK(bytes[21] == 5 && bytes[22] == 6 && bytes[23] == 7);
+
+    TemporaryDirectory temporary;
+    const auto path = temporary.path() / "pixel.tga";
+    image::tga_write(path.string(), 2, 1, pixels, 2);
+    CHECK(image::tga_bytes(2, 1, pixels, 2).size() ==
+          iw3xo::text::read_file(path.string()).size());
+}
+
+} // namespace
+
+int main() {
+    const std::vector<std::pair<std::string, std::function<void()>>> tests{
+        {"text and entities", test_text_and_entities},
+        {"repository map", test_repository_map},
+        {"script models", test_script_models},
+        {"repository effect", test_repository_effect},
+        {"effect types and errors", test_effect_types_and_errors},
+        {"process", test_process},
+        {"atomic files", test_atomic_files},
+        {"math and TGA", test_math_and_tga},
+    };
+
+    int failed = 0;
+    for (const auto& [name, test] : tests) {
+        try {
+            test();
+            std::cout << "[PASS] " << name << '\n';
+        } catch (const std::exception& error) {
+            ++failed;
+            std::cerr << "[FAIL] " << name << ": " << error.what() << '\n';
+        }
+    }
+    if (failed != 0) {
+        std::cerr << failed << " test(s) failed\n";
+        return 1;
+    }
+    std::cout << tests.size() << " test groups passed\n";
+    return 0;
+}

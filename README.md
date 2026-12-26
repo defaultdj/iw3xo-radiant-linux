@@ -111,6 +111,19 @@ ___
 <br>
 
 ___
+## Native Linux core
+
+Отдельная нативная Linux-часть уже доступна: сборка через `make`, чтение и редактирование entity-данных карт, parser/validator/normalizer для `iwfx`, POSIX process runner, math и TGA export. Подробности, команды и честная feature matrix: [docs/LINUX_PORT.md](docs/LINUX_PORT.md).
+
+```sh
+make -j2 all
+make check
+./build/linux/iw3xo-radiant help
+```
+
+Графический ImGui editor, D3D9 renderer, инжект и live-link пока не портированы; они требуют отдельных native backends, а не запуска Windows binary через Wine.
+
+___
 ## Installation
 
 <br>

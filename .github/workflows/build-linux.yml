@@ -1,0 +1,35 @@
+name: Build-Linux-Core
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - "**"
+    paths:
+      - "linux/**"
+      - "Makefile"
+      - ".github/workflows/build-linux.yml"
+      - "assets/map_source/**"
+      - "assets/bin/IW3xRadiant/fx/**"
+
+jobs:
+  build:
+    name: Native Linux core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out files
+        uses: actions/checkout@v4
+
+      - name: Build and run tests
+        run: make -j2 all check
+
+      - name: Validate repository assets with the native binary
+        run: |
+          ./build/linux/iw3xo-radiant entities validate assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map
+          ./build/linux/iw3xo-radiant effects validate assets/bin/IW3xRadiant/fx/iw3xradiant_def.efx
+
+      - name: Upload Linux binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: iw3xo-radiant-linux-core
+          path: build/linux/iw3xo-radiant
