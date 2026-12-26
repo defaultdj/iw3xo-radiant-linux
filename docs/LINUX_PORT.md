@@ -28,8 +28,18 @@
   DXT5/BC3 и DXN/BC5. Decoded pixels имеют единый BGRA формат; mip-levels хранятся в порядке
   mip 0 → smallest, а на диске chain записан в обратном порядке. Поддержаны cubemap faces и
   volume slices; export в TGA сохраняет alpha.
-- **Явное ограничение формата**: wavelet IWI (`0x06`–`0x0A`) пока отклоняется с понятной ошибкой,
-  а не декодируется неправильно. BSP, xmodel и renderer preview остаются отдельными задачами.
+- **Нативный reader BSP v22 (`.d3dbsp`)**: проверка `IBSP`-директории, границ и
+  выравнивания chunk-ов; чтение materials, planes, brush sides/brushes, models, entities,
+  а также layered/simple render vertices, indices и triangle soups. Brush-side axial
+  distances преобразуются в outward-facing planes для существующего `bounds()`/`validate()`.
+  Команды `bsp info`, `bsp lumps`, `bsp entities`, `bsp brushes`, `bsp validate` и
+  `bsp export` доступны в CLI; OBJ export по умолчанию использует simple geometry,
+  `--layered` выбирает layered geometry.
+- **Явные ограничения форматов**: wavelet IWI (`0x06`–`0x0A`) пока отклоняется с понятной
+  ошибкой, а не декодируется неправильно. BSP reader не декодирует collision-лумы,
+  не восстанавливает entity-to-brush owner и не является renderer preview; xmodel и
+  renderer integration остаются отдельными задачами. Unknown BSP chunk payloads сохраняются
+  в directory, но их содержимое не интерпретируется.
 
 ### Конвенция нормалей плоскостей
 
@@ -72,6 +82,15 @@ build/linux/iw3xo-radiant entities extract map.map -o entities.map
 build/linux/iw3xo-radiant entities brushes map.map
 build/linux/iw3xo-radiant entities planes map.map
 
+# CoD4 BSP v22
+build/linux/iw3xo-radiant bsp validate map.d3dbsp
+build/linux/iw3xo-radiant bsp info map.d3dbsp
+build/linux/iw3xo-radiant bsp lumps map.d3dbsp
+build/linux/iw3xo-radiant bsp entities map.d3dbsp
+build/linux/iw3xo-radiant bsp brushes map.d3dbsp
+build/linux/iw3xo-radiant bsp export map.d3dbsp -o map.obj
+build/linux/iw3xo-radiant bsp export map.d3dbsp -o layered.obj --layered
+
 # Effects
 build/linux/iw3xo-radiant effects validate effect.efx
 build/linux/iw3xo-radiant effects info effect.efx
@@ -92,6 +111,9 @@ build/linux/iw3xo-radiant run --cwd /path/to/work -- /path/to/compiler arg1 arg2
 Индексы entities в CLI **1-based**. `entities set` изменяет файл на месте, если не указан `-o`.
 Индексы `--mip`, `--face` и `--slice` в `textures export` **0-based**. По умолчанию
 export выбирает mip 0, face 0 и slice 0; для 2D-текстуры `--slice` допустим только со значением 0.
+BSP API использует zero-based индексы, а номера brush-ов в `bsp brushes` CLI **1-based**.
+`bsp validate` проверяет поддерживаемые BSP references и закрытую convex-геометрию brush-ов; это не
+проверка игрового collision/PhysX и не связывание brush-ов с entities.
 
 ## feature matrix
 
@@ -103,12 +125,13 @@ export выбирает mip 0, face 0 и slice 0; для 2D-текстуры `--
 | External process execution | Да | Нативные программы; `.bat` не исполняются directly |
 | TGA и math primitives | Да | Библиотека core |
 | IWI v6 decoding и TGA export | Да | DXT1/3/5, DXN/BC5 и uncompressed; wavelet отклоняется |
+| BSP v22 reading, validation и OBJ export | Частично | Container, entities, brushes, models и render lumps; collision-лумы и entity/brush owner не реализованы |
 | ImGui/MFC graphical editor | Нет | Требуется отдельный SDL/GLFW + OpenGL/Vulkan frontend |
 | D3D9 renderer и game view | Нет | Нужен native renderer/backend |
 | Injection, hooks и memory access | Нет | Windows-specific; не эмулируется через Wine |
 | Live-link, dvars и game console | Нет | Нужен protocol/client backend |
 | PhysX movement/prefabs | Нет | Нужен Linux PhysX или замена physics backend |
-| BSP/model/texture preview | Нет | IWI decoder есть, но BSP/xmodel loaders и renderer ещё не портированы |
+| BSP/model/texture preview | Нет | BSP parser/OBJ export есть, но xmodel loaders и renderer ещё не портированы |
 | CreateFX conversion | Нет | Нужен conversion backend, не только text parser |
 | Discord/WinHTTP updater | Нет | Отдельные native integrations |
 
@@ -139,8 +162,10 @@ export выбирает mip 0, face 0 и slice 0; для 2D-текстуры `--
 make check
 ```
 
-Тесты используют реальные файлы из `assets/`, включая mipmapped DXT5 и cubemap DXT1 IWI,
-и дополнительно проверяют synthetic pixels для всех поддерживаемых format family, malformed
+Тесты используют реальные файлы из `assets/`, включая mipmapped DXT5 и cubemap DXT1 IWI.
+Для BSP добавлены компактные real-data fixtures из `linux/tests/fixtures/bsp/` с исходными
+lump bytes, provenance и лицензией; они покрывают axial/non-axial brushes и dynamic models.
+Дополнительно проверяются synthetic pixels для всех поддерживаемых format family, malformed
 containers, escaped strings, graph/trail validation, process exit codes и atomic writes.
 Linux workflow `.github/workflows/build-linux.yml` собирает binary и запускает те же проверки
 в GitHub Actions.

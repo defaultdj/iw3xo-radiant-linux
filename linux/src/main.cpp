@@ -1,3 +1,4 @@
+#include "iw3xo/bsp.hpp"
 #include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
 #include "iw3xo/entities.hpp"
@@ -34,6 +35,12 @@ void help(std::ostream& output) {
         "  iw3xo-radiant entities validate FILE\n"
         "  iw3xo-radiant entities brushes FILE\n"
         "  iw3xo-radiant entities planes FILE\n"
+        "  iw3xo-radiant bsp info FILE\n"
+        "  iw3xo-radiant bsp lumps FILE\n"
+        "  iw3xo-radiant bsp entities FILE\n"
+        "  iw3xo-radiant bsp brushes FILE\n"
+        "  iw3xo-radiant bsp validate FILE\n"
+        "  iw3xo-radiant bsp export FILE -o OUTPUT.obj [--layered]\n"
         "  iw3xo-radiant effects info FILE\n"
         "  iw3xo-radiant effects validate FILE\n"
         "  iw3xo-radiant effects normalize FILE [-o OUTPUT]\n"
@@ -298,6 +305,109 @@ int entities_command(int argc, char** argv) {
     return usage_error("unknown entities subcommand '" + command + "'");
 }
 
+int bsp_command(int argc, char** argv) {
+    if (argc < 3) {
+        return usage_error("bsp requires a subcommand");
+    }
+    const std::string command = argv[2];
+    if (command != "info" && command != "lumps" && command != "entities" &&
+        command != "brushes" && command != "validate" && command != "export") {
+        return usage_error("unknown bsp subcommand '" + command + "'");
+    }
+    if (argc < 4) {
+        return usage_error("bsp " + command + " requires FILE");
+    }
+    const std::string path = argv[3];
+    const auto document = iw3xo::bsp::read(path);
+
+    if (command == "validate") {
+        if (argc != 4) {
+            return usage_error("bsp " + command + " does not accept extra arguments");
+        }
+        const auto issues = iw3xo::bsp::validate_brushes(document);
+        for (const auto& issue : issues) {
+            std::cerr << path << ':' << issue.line << ':' << issue.column
+                      << ": error: " << issue.message << '\n';
+        }
+        if (!issues.empty()) {
+            return 1;
+        }
+        std::cout << path << ": OK (BSP v" << document.version << ", "
+                  << document.chunks.size() << " lumps, " << document.planes.size()
+                  << " planes, " << document.brushes.size() << " brushes, "
+                  << document.models.size() << " models, "
+                  << document.entity_document.entities.size() << " entities)\n";
+        return 0;
+    }
+
+    if (command == "info" || command == "lumps" || command == "entities" ||
+        command == "brushes") {
+        if (argc != 4) {
+            return usage_error("bsp " + command + " does not accept extra arguments");
+        }
+        if (command == "lumps") {
+            for (const auto& chunk : document.chunks) {
+                std::cout << "type=0x" << std::hex << chunk.type << std::dec
+                          << " name=\"" << iw3xo::bsp::lump_name(static_cast<iw3xo::bsp::Lump>(chunk.type))
+                          << "\" offset=" << chunk.offset << " length=" << chunk.length << '\n';
+            }
+            return 0;
+        }
+        if (command == "entities") {
+            for (std::size_t index = 0; index < document.entity_document.entities.size(); ++index) {
+                const auto& entity = document.entity_document.entities[index];
+                std::cout << (index + 1) << ": classname=\""
+                          << iw3xo::text::json_escape(
+                                 iw3xo::entities::property(entity, "classname"))
+                          << "\" targetname=\""
+                          << iw3xo::text::json_escape(
+                                 iw3xo::entities::property(entity, "targetname"))
+                          << "\" properties=" << entity.properties.size() << '\n';
+            }
+            return 0;
+        }
+        if (command == "brushes") {
+            for (std::size_t index = 0; index < document.brushes.size(); ++index) {
+                const auto& brush = document.brushes[index];
+                std::cout << "brush=" << index + 1 << " sides=" << brush.side_count
+                          << " material=\""
+                          << iw3xo::text::json_escape(
+                                 brush.material < document.materials.size()
+                                     ? document.materials[brush.material].name
+                                     : std::string())
+                          << "\"\n";
+            }
+            return 0;
+        }
+        std::cout << path << ": BSP v" << document.version << ", "
+                  << document.materials.size() << " materials, "
+                  << document.planes.size() << " planes, " << document.brushes.size()
+                  << " brushes, " << document.models.size() << " models, "
+                  << document.entity_document.entities.size() << " entities\n";
+        return 0;
+    }
+
+    bool layered = false;
+    std::string output;
+    int next = 4;
+    while (next < argc) {
+        const std::string_view option(argv[next]);
+        if (option == "-o") {
+            output = output_argument(argc, argv, next, next);
+        } else if (option == "--layered") {
+            layered = true;
+            ++next;
+        } else {
+            return usage_error("unknown bsp export option");
+        }
+    }
+    if (output.empty()) {
+        return usage_error("bsp export requires -o OUTPUT.obj");
+    }
+    emit(iw3xo::bsp::export_obj(document, !layered), output);
+    return 0;
+}
+
 int effects_command(int argc, char** argv) {
     if (argc < 3) {
         return usage_error("effects requires a subcommand");
@@ -532,6 +642,9 @@ int main(int argc, char** argv) {
         }
         if (command == "entities") {
             return entities_command(argc, argv);
+        }
+        if (command == "bsp") {
+            return bsp_command(argc, argv);
         }
         if (command == "effects") {
             return effects_command(argc, argv);

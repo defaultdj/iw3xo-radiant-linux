@@ -1,3 +1,4 @@
+#include "iw3xo/bsp.hpp"
 #include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
 #include "iw3xo/entities.hpp"
@@ -14,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,6 +93,14 @@ void test_text_and_entities() {
     CHECK(parse_failed);
 }
 
+std::uint32_t get_u32(const std::string& input, std::size_t offset) {
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(input.data());
+    return static_cast<std::uint32_t>(bytes[offset]) |
+           (static_cast<std::uint32_t>(bytes[offset + 1]) << 8U) |
+           (static_cast<std::uint32_t>(bytes[offset + 2]) << 16U) |
+           (static_cast<std::uint32_t>(bytes[offset + 3]) << 24U);
+}
+
 void put_u16(std::string& output, std::size_t offset, std::uint16_t value) {
     output[offset] = static_cast<char>(value & 0xffU);
     output[offset + 1] = static_cast<char>((value >> 8U) & 0xffU);
@@ -100,6 +110,31 @@ void put_u32(std::string& output, std::size_t offset, std::uint32_t value) {
     for (unsigned index = 0; index < 4; ++index) {
         output[offset + index] = static_cast<char>((value >> (index * 8U)) & 0xffU);
     }
+}
+
+std::size_t bsp_directory_entry(const std::string& source, std::uint32_t type) {
+    const std::uint32_t count = get_u32(source, 8);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const std::size_t entry = 12 + static_cast<std::size_t>(index) * 8;
+        if (get_u32(source, entry) == type) {
+            return entry;
+        }
+    }
+    throw std::runtime_error("test fixture has no requested BSP chunk");
+}
+
+std::size_t bsp_chunk_offset(const std::string& source, std::uint32_t type) {
+    const std::uint32_t count = get_u32(source, 8);
+    std::size_t offset = 12 + static_cast<std::size_t>(count) * 8;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const std::size_t entry = 12 + static_cast<std::size_t>(index) * 8;
+        const std::uint32_t length = get_u32(source, entry + 4);
+        if (get_u32(source, entry) == type) {
+            return offset;
+        }
+        offset += (static_cast<std::size_t>(length) + 3) & ~std::size_t{3};
+    }
+    throw std::runtime_error("test fixture has no requested BSP chunk");
 }
 
 std::size_t test_iwi_compressed_size(iw3xo::iwi::Format format, std::uint32_t width,
@@ -713,6 +748,170 @@ void test_file_safety() {
                              "targetname") == "t");
 }
 
+void test_bsp_real_fixtures() {
+    struct Expected {
+        const char* path;
+        std::size_t chunks;
+        std::size_t materials;
+        std::size_t planes;
+        std::size_t brushes;
+        std::size_t sides;
+        std::size_t models;
+        std::size_t entities;
+        std::size_t vertices;
+        std::size_t indices;
+        std::size_t soups;
+    };
+    const std::array<Expected, 4> expectations{{
+        {"linux/tests/fixtures/bsp/mp_lobby.d3dbsp", 12, 2, 6, 6, 36, 1, 3, 24, 36, 1},
+        {"linux/tests/fixtures/bsp/mp_test.d3dbsp", 12, 9, 342, 94, 1039, 1, 25, 102, 168, 12},
+        {"linux/tests/fixtures/bsp/test.d3dbsp", 12, 3, 17, 11, 66, 1, 28, 88, 144, 5},
+        {"linux/tests/fixtures/bsp/test_traverses.d3dbsp", 12, 15, 47, 61, 386, 12, 136, 287, 492, 11},
+    }};
+
+    for (const auto& expected : expectations) {
+        const auto document = iw3xo::bsp::read(expected.path);
+        CHECK(document.version == 22);
+        CHECK(document.chunks.size() == expected.chunks);
+        CHECK(document.materials.size() == expected.materials);
+        CHECK(document.planes.size() == expected.planes);
+        CHECK(document.brushes.size() == expected.brushes);
+        CHECK(document.brush_sides.size() == expected.sides);
+        CHECK(document.models.size() == expected.models);
+        CHECK(document.entity_document.entities.size() == expected.entities);
+        CHECK(document.simple_vertices.size() == expected.vertices);
+        CHECK(document.simple_indices.size() == expected.indices);
+        CHECK(document.simple_triangle_soups.size() == expected.soups);
+        CHECK(iw3xo::bsp::validate_brushes(document).empty());
+        for (std::size_t index = 0; index < document.brushes.size(); ++index) {
+            const auto bounds = iw3xo::bsp::brush_bounds(document, index);
+            CHECK(bounds.valid);
+            CHECK(bounds.minimum[0] <= bounds.maximum[0]);
+            CHECK(bounds.minimum[1] <= bounds.maximum[1]);
+            CHECK(bounds.minimum[2] <= bounds.maximum[2]);
+        }
+    }
+
+    const auto lobby = iw3xo::bsp::read("linux/tests/fixtures/bsp/mp_lobby.d3dbsp");
+    // BSP brush zero corresponds to the source map's last axial brush. The
+    // first six sides are negative/positive X, Y and Z distance pairs.
+    const auto& box = lobby.brushes[0].planes;
+    CHECK(box.size() == 6);
+    const std::array<iw3xo::math::Vec3, 6> normals{{
+        {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}}};
+    const std::array<float, 6> distances{192, 192, -176, 240, 192, 192};
+    for (std::size_t index = 0; index < box.size(); ++index) {
+        const auto normal = box[index].normal();
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CHECK(std::abs(normal[axis] - normals[index][axis]) < 0.0001F);
+        }
+        CHECK(std::abs(box[index].distance() - distances[index]) < 0.0001F);
+    }
+
+    const auto mp_test = iw3xo::bsp::read("linux/tests/fixtures/bsp/mp_test.d3dbsp");
+    CHECK(mp_test.brushes[0].side_count == 13);
+    CHECK(mp_test.brushes[0].planes.size() == 13);
+    CHECK(iw3xo::bsp::brush_bounds(mp_test, 0).valid);
+
+    const auto traverses =
+        iw3xo::bsp::read("linux/tests/fixtures/bsp/test_traverses.d3dbsp");
+    CHECK(traverses.models[0].first_brush == 0);
+    CHECK(traverses.models[0].brush_count == 50);
+    CHECK(traverses.models[1].first_brush == 50);
+    CHECK(traverses.models[1].brush_count == 1);
+    CHECK(traverses.models[1].first_triangle_soup[0] == 11);
+    CHECK(traverses.models[1].first_triangle_soup[1] == 11);
+    CHECK(traverses.models[1].triangle_soup_count[0] == 0);
+    CHECK(traverses.models[1].triangle_soup_count[1] == 0);
+    CHECK(traverses.models[11].first_brush == 60);
+    CHECK(traverses.models[11].brush_count == 1);
+
+    const auto check_obj = [](const std::string& contents, std::size_t vertices,
+                              std::size_t faces) {
+        std::size_t vertex_count = 0;
+        std::size_t face_count = 0;
+        std::istringstream input(contents);
+        std::string line;
+        while (std::getline(input, line)) {
+            if (line.rfind("v ", 0) == 0) {
+                ++vertex_count;
+            } else if (line.rfind("f ", 0) == 0) {
+                ++face_count;
+                std::istringstream indices(line.substr(2));
+                std::size_t index = 0;
+                while (indices >> index) {
+                    CHECK(index >= 1 && index <= vertex_count);
+                }
+            }
+        }
+        CHECK(vertex_count == vertices);
+        CHECK(face_count == faces);
+    };
+    check_obj(iw3xo::bsp::export_obj(lobby), 24, 12);
+    check_obj(iw3xo::bsp::export_obj(traverses), 287, 164);
+}
+
+void expect_bsp_error(const std::string& source, const std::string& message) {
+    bool failed = false;
+    try {
+        static_cast<void>(iw3xo::bsp::parse(source, "bad.d3dbsp"));
+    } catch (const std::exception& error) {
+        failed = std::string(error.what()).find(message) != std::string::npos;
+    }
+    CHECK(failed);
+}
+
+void test_bsp_errors() {
+    const std::string original =
+        iw3xo::text::read_file("linux/tests/fixtures/bsp/mp_lobby.d3dbsp");
+    auto bad = original;
+    bad[0] = 'X';
+    expect_bsp_error(bad, "invalid BSP magic");
+    bad = original;
+    put_u32(bad, 4, 21);
+    expect_bsp_error(bad, "unsupported BSP version");
+    expect_bsp_error(original.substr(0, 10), "truncated BSP header");
+    expect_bsp_error(original.substr(0, 20), "truncated BSP chunk directory");
+    bad = original;
+    bad.push_back('x');
+    expect_bsp_error(bad, "trailing data");
+    bad = original;
+    put_u32(bad, bsp_directory_entry(bad, 0x04) + 4, 0xffffffffU);
+    expect_bsp_error(bad, "extends past end of file");
+    bad = original;
+    put_u32(bad, bsp_directory_entry(bad, 0x04) + 4, 95);
+    expect_bsp_error(bad, "partial element");
+    bad = original;
+    put_u32(bad, 12 + 8, get_u32(bad, 12));
+    expect_bsp_error(bad, "duplicate BSP chunk");
+    bad = original;
+    put_u16(bad, bsp_chunk_offset(bad, 0x08) + 2, 0xffffU);
+    expect_bsp_error(bad, "brush material index");
+
+    const std::string mp_test =
+        iw3xo::text::read_file("linux/tests/fixtures/bsp/mp_test.d3dbsp");
+    const auto mp_document = iw3xo::bsp::parse(mp_test);
+    bad = mp_test;
+    put_u32(bad, bsp_chunk_offset(bad, 0x05) +
+                     (mp_document.brushes[0].first_side + 6) * 8,
+            0xffffffffU);
+    expect_bsp_error(bad, "plane index is out of bounds");
+
+    bad = original;
+    put_u16(bad, bsp_chunk_offset(bad, 0x31), 99);
+    expect_bsp_error(bad, "outside its vertex range");
+    bad = original;
+    const std::size_t entity = bsp_chunk_offset(bad, 0x27);
+    const std::size_t entity_length = get_u32(bad, bsp_directory_entry(bad, 0x27) + 4);
+    bad[entity + entity_length - 1] = 'x';
+    expect_bsp_error(bad, "not NUL-terminated");
+    bad = original;
+    const auto closing_brace = bad.rfind('}', entity + entity_length - 1);
+    CHECK(closing_brace >= entity && closing_brace < entity + entity_length);
+    bad[closing_brace] = 'x';
+    expect_bsp_error(bad, "unterminated entity block");
+}
+
 void test_math_and_tga() {
     using namespace iw3xo;
     math::Vec3 vector{3.0F, 4.0F, 0.0F};
@@ -776,6 +975,8 @@ int main() {
         {"IWI decoding", test_iwi_decoding},
         {"IWI errors", test_iwi_errors},
         {"repository IWI", test_repository_iwi},
+        {"repository BSP", test_bsp_real_fixtures},
+        {"BSP errors", test_bsp_errors},
     };
 
     int failed = 0;

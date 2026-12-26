@@ -22,6 +22,7 @@ CORE_SOURCES := \
 	linux/src/text.cpp \
 	linux/src/entities.cpp \
 	linux/src/brushes.cpp \
+	linux/src/bsp.cpp \
 	linux/src/effects.cpp \
 	linux/src/image.cpp \
 	linux/src/iwi.cpp \
