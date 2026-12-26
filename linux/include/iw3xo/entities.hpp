@@ -24,9 +24,21 @@ struct Entity {
     std::size_t insertion_offset = 0;
 };
 
+// A layer declaration in an iwmap header, for example:
+// "000_Global" flags active
+struct Layer {
+    std::string name;
+    std::string flags; // value after the flags keyword; empty when omitted
+    std::size_t source_begin = 0;
+    std::size_t source_end = 0;
+    std::size_t line = 1;
+    std::size_t column = 1;
+};
+
 struct Document {
     int version = 0;
     bool has_map_header = false;
+    std::vector<Layer> layers;
     std::vector<Entity> entities;
 };
 

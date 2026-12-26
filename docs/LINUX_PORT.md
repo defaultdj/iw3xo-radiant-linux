@@ -7,6 +7,7 @@
 - **Нативный CLI и static core** на C++20/POSIX, без внешних runtime-библиотек.
 - **Чтение и редактирование entity-данных `.map`**:
   - заголовок `iwmap`, properties, вложенные brush-блоки и комментарии;
+  - layer-декларации шапки `iwmap 4` через `Document::layers` и `entities layers`;
   - список entities, получение и установка property;
   - extraction entities без потери brush-содержимого;
   - поиск `script_model`/`dyn_model`, origin и angles;
@@ -74,6 +75,7 @@ build/linux/iw3xo-radiant paths
 # Карты
 build/linux/iw3xo-radiant entities validate map.map
 build/linux/iw3xo-radiant entities list map.map
+build/linux/iw3xo-radiant entities layers map.map
 build/linux/iw3xo-radiant entities get map.map 2 classname
 build/linux/iw3xo-radiant entities set map.map 2 targetname "new name"
 build/linux/iw3xo-radiant entities set map.map 2 targetname "new name" -o changed.map
@@ -170,7 +172,8 @@ BSP API использует zero-based индексы, а номера brush-о
 - `entities extract` даёт валидный фрагмент без потери сущностей;
 - byte-fidelity: `set` тем же значением не меняет ни байта.
 
-Формат шапки, который пока **не разбирается** (данные не теряются, но и не доступны через API):
+Декларации слоёв в шапке `iwmap 4` теперь доступны через API `Document::layers` и команду
+`entities layers`:
 
 ```
 iwmap 4
@@ -178,7 +181,11 @@ iwmap 4
 "The Map" flags 
 ```
 
-Это объявления слоёв. Привязки браш→слой в этих файлах нет (ключевого слова `layer` в них не встречается), поэтому `layer` в выводе пустой — для настоящих карт CoD4 это норма. Слои понадобятся, когда появится запись карт (сохранение/фильтры), тогда шапку нужно парсить и переносить.
+Для каждой декларации сохраняются имя, значение после `flags` (может быть пустым), исходный
+диапазон и координаты строки. Привязки браш→слой в реальных картах могут отсутствовать
+(ключевого слова `layer` в них не встречается), поэтому `layer` в выводе brush-ов может быть
+пустым — для настоящих карт CoD4 это норма. Исходный диапазон декларации сохранён для будущей
+записи карт (сохранение/фильтры), без переписывания остального файла.
 
 Ещё две особенности реальных карт:
 
@@ -194,6 +201,8 @@ make check
 ```
 
 Тесты используют реальные файлы из `assets/`, включая mipmapped DXT5 и cubemap DXT1 IWI.
+Layer-шапка проверяется на real-data `iwmap 4` fixture, включая CRLF, пустые `flags`,
+комментарии и сохранение declarations при `entities set`.
 Для BSP добавлены компактные real-data fixtures из `linux/tests/fixtures/bsp/` с исходными
 lump bytes, provenance и лицензией; они покрывают axial/non-axial brushes и dynamic models.
 Дополнительно проверяются synthetic pixels для всех поддерживаемых format family, malformed

@@ -27,6 +27,8 @@ jobs:
         run: |
           ./build/linux/iw3xo-radiant entities validate assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map
           ./build/linux/iw3xo-radiant entities validate assets/map_source/prefabs/_iw3xo/iwmap4_layers_crlf.map
+          ./build/linux/iw3xo-radiant entities layers assets/map_source/prefabs/_iw3xo/iwmap4_layers_crlf.map
+          ./build/linux/iw3xo-radiant entities layers assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map
           ./build/linux/iw3xo-radiant entities brushes assets/map_source/prefabs/_iw3xo/iwmap4_layers_crlf.map
           ./build/linux/iw3xo-radiant entities brushes assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map
           ./build/linux/iw3xo-radiant entities planes assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map

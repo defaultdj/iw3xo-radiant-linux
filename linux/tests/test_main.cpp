@@ -571,6 +571,70 @@ void test_brushes() {
     CHECK(!iw3xo::brushes::bounds(open).valid);
 }
 
+void test_map_layers() {
+    const std::string path = "assets/map_source/prefabs/_iw3xo/iwmap4_layers_crlf.map";
+    const std::string source = iw3xo::text::read_file(path);
+    const auto document = iw3xo::entities::parse(source, path);
+    CHECK(document.has_map_header);
+    CHECK(document.version == 4);
+    CHECK(document.layers.size() == 2);
+    CHECK(document.layers[0].name == "000_Global");
+    CHECK(document.layers[0].flags == "active");
+    CHECK(document.layers[0].line == 2);
+    CHECK(document.layers[0].source_begin < document.layers[0].source_end);
+    CHECK(source.substr(document.layers[0].source_begin,
+                        document.layers[0].source_end - document.layers[0].source_begin)
+              .find("000_Global") != std::string::npos);
+    CHECK(document.layers[1].name == "The Map");
+    CHECK(document.layers[1].flags.empty());
+    CHECK(document.layers[1].line == 3);
+
+    std::string crlf = source;
+    iw3xo::text::replace_all(crlf, "\r\n", "\n");
+    iw3xo::text::replace_all(crlf, "\n", "\r\n");
+    const auto crlf_document = iw3xo::entities::parse(crlf, path);
+    CHECK(crlf_document.layers.size() == 2);
+    CHECK(crlf_document.layers[0].name == "000_Global");
+    CHECK(crlf_document.layers[0].flags == "active");
+    CHECK(crlf_document.layers[1].name == "The Map");
+    CHECK(crlf_document.layers[1].flags.empty());
+
+    const std::string synthetic =
+        "iwmap 4\n"
+        "\"first\" flags active\n"
+        "// a comment between declarations\n"
+        "\"second\" flags\n"
+        "\"third\" flags \"not active\"\n"
+        "/* another comment */\n"
+        "{\n\"classname\" \"worldspawn\"\n}\n";
+    const auto synthetic_document = iw3xo::entities::parse(synthetic);
+    CHECK(synthetic_document.layers.size() == 3);
+    CHECK(synthetic_document.layers[0].name == "first");
+    CHECK(synthetic_document.layers[0].flags == "active");
+    CHECK(synthetic_document.layers[1].name == "second");
+    CHECK(synthetic_document.layers[1].flags.empty());
+    CHECK(synthetic_document.layers[2].name == "third");
+    CHECK(synthetic_document.layers[2].flags == "not active");
+
+    const auto next_line = iw3xo::entities::parse(
+        "iwmap 4\n\"first\" flags\n\"second\" flags active\n"
+        "{\n\"classname\" \"worldspawn\"\n}\n");
+    CHECK(next_line.layers.size() == 2);
+    CHECK(next_line.layers[0].flags.empty());
+    CHECK(next_line.layers[1].flags == "active");
+
+    const auto fragment = iw3xo::entities::parse(
+        "\"first\" flags active\n{\n\"classname\" \"worldspawn\"\n}\n");
+    CHECK(fragment.layers.empty());
+
+    const auto changed = iw3xo::entities::set_property(source, document, 2, "angles", "0 90 0");
+    const auto changed_document = iw3xo::entities::parse(changed, path);
+    CHECK(changed_document.layers.size() == 2);
+    CHECK(changed_document.layers[0].name == "000_Global");
+    CHECK(changed_document.layers[0].flags == "active");
+    CHECK(changed.find("\"000_Global\" flags  active") != std::string::npos);
+}
+
 void test_script_models() {
     const std::string source =
         "iwmap 4\n"
@@ -1147,6 +1211,7 @@ int main() {
         {"atomic files", test_atomic_files},
         {"file safety", test_file_safety},
         {"map detection", test_map_detection},
+        {"map layers", test_map_layers},
         {"math and TGA", test_math_and_tga},
         {"IWI decoding", test_iwi_decoding},
         {"IWI errors", test_iwi_errors},

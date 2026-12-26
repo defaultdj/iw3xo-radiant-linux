@@ -28,6 +28,7 @@ void help(std::ostream& output) {
         "  iw3xo-radiant version\n"
         "  iw3xo-radiant paths\n"
         "  iw3xo-radiant entities list FILE\n"
+        "  iw3xo-radiant entities layers FILE\n"
         "  iw3xo-radiant entities get FILE INDEX KEY\n"
         "  iw3xo-radiant entities set FILE INDEX KEY VALUE [-o OUTPUT]\n"
         "  iw3xo-radiant entities models FILE [--include-dynamic] [--include-prefabs]\n"
@@ -133,8 +134,9 @@ int entities_command(int argc, char** argv) {
     }
     const std::string command = argv[2];
 
-    if (command == "list" || command == "validate" || command == "models" ||
-        command == "extract" || command == "brushes" || command == "planes") {
+    if (command == "list" || command == "layers" || command == "validate" ||
+        command == "models" || command == "extract" || command == "brushes" ||
+        command == "planes") {
         if (argc < 4) {
             return usage_error("entities " + command + " requires FILE");
         }
@@ -175,6 +177,19 @@ int entities_command(int argc, char** argv) {
             return 0;
         }
 
+        if (command == "layers") {
+            if (argc != 4) {
+                return usage_error("entities layers does not accept extra arguments");
+            }
+            for (std::size_t index = 0; index < document.layers.size(); ++index) {
+                const auto& layer = document.layers[index];
+                std::cout << (index + 1) << ": name=\""
+                          << iw3xo::text::json_escape(layer.name) << "\" flags=\""
+                          << iw3xo::text::json_escape(layer.flags) << "\" line=" << layer.line
+                          << " column=" << layer.column << '\n';
+            }
+            return 0;
+        }
         if (command == "list") {
             for (std::size_t index = 0; index < document.entities.size(); ++index) {
                 const auto& entity = document.entities[index];

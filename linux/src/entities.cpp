@@ -49,6 +49,43 @@ void require_text(std::string_view source, const std::string& source_name) {
     }
 }
 
+// Layer declarations occur only between the iwmap header and the first entity.
+// Keep their source range so a future map writer can preserve or update them
+// without reformatting the rest of the file.
+void parse_layer_header(const std::vector<text::Token>& tokens, std::size_t& index,
+                        Document& document) {
+    while (index < tokens.size() && tokens[index].kind != text::TokenKind::LeftBrace &&
+           tokens[index].kind != text::TokenKind::End) {
+        if (tokens[index].kind == text::TokenKind::String && index + 1 < tokens.size() &&
+            tokens[index + 1].kind == text::TokenKind::Word &&
+            text::iequals(tokens[index + 1].text, "flags")) {
+            const text::Token& name = tokens[index];
+            const text::Token& flags = tokens[index + 1];
+            Layer layer;
+            layer.name = name.text;
+            layer.source_begin = name.begin;
+            layer.source_end = flags.end;
+            layer.line = name.line;
+            layer.column = name.column;
+
+            const std::size_t value_index = index + 2;
+            if (value_index < tokens.size() &&
+                tokens[value_index].line == flags.line &&
+                (tokens[value_index].kind == text::TokenKind::Word ||
+                 tokens[value_index].kind == text::TokenKind::String)) {
+                layer.flags = tokens[value_index].text;
+                layer.source_end = tokens[value_index].end;
+                index = value_index + 1;
+            } else {
+                index = value_index;
+            }
+            document.layers.push_back(std::move(layer));
+            continue;
+        }
+        ++index;
+    }
+}
+
 } // namespace
 
 Document parse(const std::string& source, const std::string& source_name) {
@@ -66,6 +103,7 @@ Document parse(const std::string& source, const std::string& source_name) {
         document.has_map_header = true;
         document.version = parse_map_version(tokens[1], source_name);
         index = 2;
+        parse_layer_header(tokens, index, document);
     }
 
     while (tokens[index].kind != text::TokenKind::End) {
