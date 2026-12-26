@@ -4,10 +4,10 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
+#include <charconv>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string_view>
 
@@ -49,13 +49,18 @@ bool number(std::string_view line, std::size_t& cursor, float& result) {
         return false;
     }
     const char* begin = line.data() + cursor;
-    char* end = nullptr;
-    errno = 0;
-    result = std::strtof(begin, &end);
-    if (end == begin || !std::isfinite(result)) {
+    const char* limit = line.data() + line.size();
+    // iwmap always uses a decimal point, even after Qt adopts LC_NUMERIC.
+    // from_chars accepts a leading minus but requires us to consume a plus.
+    if (*begin == '+') {
+        ++begin;
+        if (begin == limit || *begin == '-') return false;
+    }
+    const auto [end, error] = std::from_chars(begin, limit, result);
+    if (error != std::errc{} || !std::isfinite(result)) {
         return false;
     }
-    if (*end != '\0' && *end != ')' &&
+    if (end != limit && *end != ')' &&
         !std::isspace(static_cast<unsigned char>(*end))) {
         return false;
     }
@@ -116,7 +121,7 @@ bool material(std::string_view line, std::size_t& cursor, std::string& result) {
 
 enum class PlaneLineResult { NotPlane, Valid, Invalid };
 
-PlaneLineResult plane_line(const std::string& line, Plane& plane) {
+PlaneLineResult plane_line(const std::string& line, Plane& plane, std::size_t offset) {
     std::string_view view(line);
     std::size_t cursor = 0;
     skip_space(view, cursor);
@@ -140,18 +145,25 @@ PlaneLineResult plane_line(const std::string& line, Plane& plane) {
             return PlaneLineResult::Invalid;
         }
         for (std::size_t component = 0; component < 3; ++component) {
+            skip_space(view, cursor);
+            auto& span = parsed.coordinate_spans[point * 3 + component];
+            span.begin = offset + cursor;
             if (!number(view, cursor, parsed.points[point][component])) {
                 return PlaneLineResult::Invalid;
             }
+            span.end = offset + cursor;
         }
         if (!consume(view, cursor, ')')) {
             return PlaneLineResult::Invalid;
         }
     }
 
+    skip_space(view, cursor);
+    parsed.material_span.begin = offset + cursor;
     if (!material(view, cursor, parsed.material)) {
         return PlaneLineResult::Invalid;
     }
+    parsed.material_span.end = offset + cursor;
     parsed.arguments = trim(view.substr(cursor));
     plane = std::move(parsed);
     return PlaneLineResult::Valid;
@@ -211,6 +223,11 @@ Brush parse_brush_block(const std::vector<text::Token>& tokens, std::size_t& ind
     }
     for (std::size_t token = opening_index + 1; token < closing_index; ++token) {
         if (tokens[token].kind == text::TokenKind::Word) {
+            if ((tokens[token].text == "mesh" || tokens[token].text == "curve") &&
+                tokens[token + 1].kind == text::TokenKind::LeftBrace) {
+                brush.kind = tokens[token].text;
+                break;
+            }
             static_cast<void>(known_kind(tokens[token].text, brush.kind));
         }
     }
@@ -241,18 +258,60 @@ Brush parse_brush_block(const std::vector<text::Token>& tokens, std::size_t& ind
         }
     }
 
+    if (brush.kind == "mesh" || brush.kind == "curve") {
+        std::istringstream lines(raw);
+        std::string line;
+        std::size_t line_number = opening.line;
+        while (std::getline(lines, line)) {
+            const auto row = trim(line);
+            if (row == "(") {
+                brush.mesh_rows.emplace_back();
+                brush.mesh_uv.emplace_back();
+            } else if (row.starts_with("v ") || row.starts_with("v\t")) {
+                std::size_t cursor = 1;
+                math::Vec3 point{};
+                for (float& component : point) {
+                    if (brush.mesh_rows.empty() || !number(row, cursor, component) ||
+                        !std::isfinite(component)) {
+                        throw text::ParseError(source_name, line_number, 1, "invalid mesh vertex");
+                    }
+                }
+                brush.mesh_rows.back().push_back(point);
+                math::Vec2 uv{};
+                const auto tag = row.find(" t ", cursor);
+                if (tag != std::string::npos) {
+                    cursor = tag + 3;
+                    for (float& n : uv) {
+                        if (!number(row, cursor, n)) break;
+                    }
+                }
+                brush.mesh_uv.back().push_back(uv);
+            } else if (brush.mesh_rows.empty() && !row.empty() && row != "{" &&
+                       row != brush.kind && !row.starts_with("layer ") &&
+                       !row.starts_with("contents ") && !row.starts_with("smoothing ") &&
+                       !row.starts_with("//")) {
+                if (brush.mesh_material.empty()) brush.mesh_material = row;
+
+            }
+            ++line_number;
+        }
+        return brush;
+    }
+
     // patchDef2/terrainDef use different nested data layouts. Their raw source
     // is retained, while plane parsing is intended for legacy/brushDef2 brushes.
     if (brush.kind != "patchDef2" && brush.kind != "terrainDef") {
         std::istringstream lines(raw);
         std::string line;
-        std::size_t line_index = 0;
+        std::size_t line_index = 0, offset = 0;
         while (std::getline(lines, line)) {
+            const auto length = line.size() + 1;
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
             }
             Plane plane;
-            const auto result = plane_line(line, plane);
+            const auto result = plane_line(line, plane, offset);
+            offset += length;
             if (result == PlaneLineResult::Valid) {
                 plane.line = opening.line + line_index;
                 brush.planes.push_back(std::move(plane));
@@ -514,7 +573,11 @@ bool set_bounds(const std::vector<DVec3>& vertices, Bounds& result) {
     return true;
 }
 
-ClosedGeometry analyse_closed(const std::vector<PlaneGeometry>& planes) {
+ClosedGeometry analyse_closed(const std::vector<PlaneGeometry>& planes,
+                              std::vector<Edge>* edges = nullptr) {
+    // Each pair of intersecting planes defines a line. Its extreme surviving
+    // intersections with other planes delimit one edge of the solid.
+    std::map<std::pair<std::size_t, std::size_t>, std::vector<DVec3>> lines;
     ClosedGeometry result;
     if (!bounded_normals(planes)) {
         return result;
@@ -532,6 +595,11 @@ ClosedGeometry analyse_closed(const std::vector<PlaneGeometry>& planes) {
                     continue;
                 }
                 vertices.push_back(candidate);
+                if (edges) {
+                    lines[{first, second}].push_back(candidate);
+                    lines[{first, third}].push_back(candidate);
+                    lines[{second, third}].push_back(candidate);
+                }
             }
         }
     }
@@ -542,7 +610,19 @@ ClosedGeometry analyse_closed(const std::vector<PlaneGeometry>& planes) {
     }
     result.full_dimensional = full_dimensional_vertices(vertices);
     if (result.full_dimensional) {
-        static_cast<void>(set_bounds(vertices, result.bounds));
+        if (set_bounds(vertices, result.bounds) && edges) {
+            for (const auto& [pair, points] : lines) {
+                const auto axis = cross_product(planes[pair.first].normal, planes[pair.second].normal);
+                const auto [lo, hi] = std::minmax_element(points.begin(), points.end(),
+                    [&](const auto& a, const auto& b) { return dot_product(axis, a) < dot_product(axis, b); });
+                Edge edge{};
+                for (int i = 0; i < 3; ++i) {
+                    edge[0][i] = static_cast<float>((*lo)[i]);
+                    edge[1][i] = static_cast<float>((*hi)[i]);
+                }
+                if (edge[0] != edge[1]) edges->push_back(edge);
+            }
+        }
     }
     return result;
 }
@@ -580,6 +660,27 @@ float Plane::distance() const {
     return math::dot(normal, points[0]);
 }
 
+std::vector<Edge> edges(const Brush& brush) {
+    std::vector<Edge> result;
+    if (brush.kind == "mesh" || brush.kind == "curve") {
+        for (std::size_t i = 0; i < brush.mesh_rows.size(); ++i) {
+            const auto& row = brush.mesh_rows[i];
+            for (std::size_t j = 0; j < row.size(); ++j) {
+                if (j) result.push_back({row[j - 1], row[j]});
+                if (i && j < brush.mesh_rows[i - 1].size())
+                    result.push_back({brush.mesh_rows[i - 1][j], row[j]});
+            }
+        }
+    } else if (brush.planes.size() >= 4) {
+        std::vector<PlaneGeometry> planes(brush.planes.size());
+        for (std::size_t i = 0; i < planes.size(); ++i) {
+            if (!make_plane_geometry(brush.planes[i], planes[i])) return {};
+        }
+        analyse_closed(planes, &result);
+    }
+    return result;
+}
+
 Bounds bounds(const Brush& brush) {
     if (brush.kind == "patchDef2" || brush.kind == "terrainDef" ||
         brush.planes.size() < 4) {
@@ -610,7 +711,7 @@ std::vector<Diagnostic> validate(const std::vector<Brush>& brushes) {
     for (const Brush& brush : brushes) {
         // patchDef2 and terrainDef use nested data layouts rather than the
         // plane list parsed for legacy and brushDef2 brushes.
-        if (brush.kind == "patchDef2" || brush.kind == "terrainDef") {
+        if (brush.kind == "patchDef2" || brush.kind == "terrainDef" || brush.kind == "mesh" || brush.kind == "curve") {
             continue;
         }
 

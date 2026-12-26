@@ -1,4 +1,5 @@
 #include "iw3xo/build.hpp"
+#include "iw3xo/geometry_edit.hpp"
 #include "iw3xo/bsp.hpp"
 #include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
@@ -7,6 +8,7 @@
 #include "iw3xo/iwi.hpp"
 #include "iw3xo/math.hpp"
 #include "iw3xo/process.hpp"
+#include "iw3xo/prefabs.hpp"
 #include "iw3xo/text.hpp"
 
 #include <algorithm>
@@ -524,6 +526,36 @@ void test_brushes() {
     const auto cube = iw3xo::brushes::parse(box_source, "cube.map");
     CHECK(cube.size() == 1);
     CHECK(iw3xo::brushes::validate(cube).empty());
+    CHECK(iw3xo::brushes::edges(cube[0]).size() == 12);
+    const auto grid = iw3xo::brushes::parse(R"(iwmap 4
+{
+"classname" "worldspawn"
+{
+mesh
+{
+stone
+lightmap_gray
+2 2 16 8
+(
+v 1 2 3 t 0 0
+v 1 3 3 t 0 1
+)
+(
+v 2 2 3 t 1 0
+v 2 3 3 t 1 1
+)
+}
+}
+}
+)");
+    CHECK(grid.size() == 1 && grid[0].kind == "mesh");
+    CHECK(iw3xo::brushes::edges(grid[0]).size() == 4);
+    CHECK(iw3xo::brushes::validate(grid).empty());
+    iw3xo::surfaces::Mesh faces;
+    iw3xo::surfaces::append(faces, cube[0], iw3xo::brushes::edges(cube[0]));
+    CHECK(faces.at("mat").size() == 36);
+    iw3xo::surfaces::append(faces, grid[0], iw3xo::brushes::edges(grid[0]));
+    CHECK(faces.at("stone").size() == 6);
     const auto cube_bounds = iw3xo::brushes::bounds(cube[0]);
     CHECK(cube_bounds.valid);
     CHECK((cube_bounds.minimum == iw3xo::math::Vec3{0.0F, 0.0F, 0.0F}));
@@ -1269,6 +1301,176 @@ void test_map_detection() {
     CHECK(changed_document.entities[0].brush_count == 1);
 }
 
+void test_geometry_edit() {
+    using namespace iw3xo;
+    using geometry_edit::Action;
+    const std::string header = "iwmap 4\r\n{\r\n\"classname\" \"worldspawn\"\r\n";
+    const std::string tail = "}\r\n// preserve\r\n{\r\n\"classname\" \"light\"\r\n}\r\n";
+    std::string source = header + tail;
+    auto edit = [&](geometry_edit::Change change) {
+        auto result = geometry_edit::apply(source, entities::parse(source),
+                                           brushes::parse(source), change);
+        CHECK(result.source.starts_with(header));
+        CHECK(result.source.ends_with(tail));
+        CHECK(result.owner == 0);
+        source = result.source;
+        return result.selection;
+    };
+    CHECK(edit({Action::Box, -1, {-32, 0, -4}, {16, 128, 4}, "wall"}) == 0);
+    CHECK(brushes::validate(brushes::parse(source)).empty());
+    const auto first = source.find(" ( ");
+    source.insert(first, "layer \"Test\"\r\n  // original\r\n");
+    auto original = source;
+    edit({Action::Move, 0, {0.5F, -16, 8}, {}, {}});
+    auto b = brushes::parse(source).at(0);
+    CHECK(b.layer == "Test");
+    CHECK(source.find("// original\r\n") != std::string::npos);
+    CHECK((brushes::bounds(b).minimum == math::Vec3{-31.5F, -16, 4}));
+    edit({Action::Move, 0, {-0.5F, 16, -8}, {}, {}});
+    CHECK(source == original);
+    CHECK(edit({Action::Clone, 0, {8, 8, 0}, {}, {}}) == 1);
+    edit({Action::Resize, 1, {-40, -10, 0}, {10, 20, 32}, {}});
+    edit({Action::Material, 1, {}, {}, "me_brick_01"});
+    auto blocks = brushes::parse(source);
+    CHECK(blocks.size() == 2);
+    CHECK((brushes::bounds(blocks[1]).maximum == math::Vec3{10, 20, 32}));
+    CHECK(blocks[0].planes[0].material == "wall");
+    for (const auto& p : blocks[1].planes) {
+        CHECK(p.material == "me_brick_01");
+        CHECK(p.arguments == "128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0");
+    }
+    CHECK(edit({Action::Remove, 1, {}, {}, {}}) == -1);
+    CHECK(brushes::parse(source).size() == 1);
+    bool rejected = false;
+    try {
+        edit({Action::Material, 0, {}, {}, "bad\n}"});
+    } catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+}
+
+void test_surfaces() {
+    using namespace iw3xo;
+    std::string material(100, '\0');
+    put_u16(material, 48, 1);
+    put_u32(material, 56, 64);
+    put_u32(material, 64, 76);
+    put_u32(material, 72, 85);
+    material.replace(76, 8, "colorMap");
+    material.replace(85, 5, "stone");
+    CHECK(surfaces::color_map(material) == "stone");
+    put_u32(material, 72, 0xffffffffU);
+    bool invalid = false;
+    try {
+        surfaces::color_map(material);
+    } catch (const std::runtime_error&) { invalid = true; }
+    CHECK(invalid);
+
+    TemporaryDirectory dir;
+    auto raw = dir.path();
+    std::filesystem::create_directories(raw / "xmodel");
+    std::filesystem::create_directories(raw / "xmodelsurfs");
+    std::string model(61, '\0');
+    put_u16(model, 0, 25);
+    model.replace(32, 3, "lod");
+    put_u16(model, 59, 1);
+    model += "stone";
+    model.push_back('\0');
+    text::write_file_atomic((raw / "xmodel/object").string(), model);
+    std::string data(17 + 3 * 60 + 6, '\0');
+    put_u16(data, 0, 25);
+    put_u16(data, 2, 1);
+    data[4] = 2;
+    put_u16(data, 7, 3);
+    put_u16(data, 9, 1);
+    put_u16(data, 11, 3);
+    put_u32(data, 17 + 60 + 48, 0x3f800000);
+    put_u32(data, 17 + 120 + 52, 0x3f800000);
+    put_u16(data, 17 + 180 + 2, 1);
+    put_u16(data, 17 + 180 + 4, 2);
+    auto path = (raw / "xmodelsurfs/lod").string();
+    text::write_file_atomic(path, data);
+    const auto mesh = surfaces::model(raw, "object");
+    CHECK(mesh.at("stone").size() == 3);
+    CHECK(mesh.at("stone")[1].point[0] == 1);
+    CHECK(mesh.at("stone")[2].point[1] == 1);
+    data.pop_back();
+    text::write_file_atomic(path, data);
+    invalid = false;
+    try {
+        surfaces::model(raw, "object");
+    } catch (const std::runtime_error&) { invalid = true; }
+    CHECK(invalid);
+}
+
+void test_prefabs() {
+    using namespace iw3xo;
+    TemporaryDirectory temp;
+    const auto root = temp.path() / "map_source";
+    std::filesystem::create_directories(root / "prefabs");
+    const auto map = root / "main.map";
+    const std::string parent = R"(iwmap 4
+{
+"classname" "worldspawn"
+}
+{
+"classname" "misc_prefab"
+"model" "PREFABS/Room.MAP"
+"origin" "10 20 30"
+"angles" "0 90 0"
+"modelscale" "2"
+}
+)";
+    text::write_file_atomic(map.string(), parent);
+    text::write_file_atomic((root / "prefabs/room.map").string(), R"(iwmap 4
+{
+"classname" "misc_prefab"
+"model" "piece.map"
+"origin" "3 0 0"
+"angles" "0 90 0"
+}
+)");
+    text::write_file_atomic((root / "piece.map").string(), R"(iwmap 4
+{
+"classname" "worldspawn"
+{
+mesh
+{
+stone
+lightmap_gray
+2 2 16 8
+(
+v 1 0 0 t 0 0
+v 2 0 0 t 1 0
+)
+(
+v 1 1 0 t 0 1
+v 2 1 0 t 1 1
+)
+}
+}
+}
+{
+"classname" "misc_prefab"
+"model" "main.map"
+}
+{
+"classname" "misc_prefab"
+"model" "../outside.map"
+}
+)");
+    text::write_file_atomic((temp.path() / "outside.map").string(), parent);
+    prefabs::Library library(map);
+    const auto doc = entities::parse(parent);
+    const auto preview = library.expand(doc);
+    CHECK(preview.instances == 2 && preview.missing == 2);
+    CHECK(preview.lines.size() == 4);
+    CHECK(preview.lines.front().owner == 1);
+    CHECK(math::distance(preview.lines.front().edge[0], {8, 26, 30}) < 0.001F);
+    const auto moved = entities::set_property(parent, doc, 1, "origin", "12 20 30");
+    const auto second = library.expand(entities::parse(moved));
+    CHECK(math::distance(second.lines.front().edge[0], {10, 26, 30}) < 0.001F);
+}
+
 void test_math_and_tga() {
     using namespace iw3xo;
     math::Vec3 vector{3.0F, 4.0F, 0.0F};
@@ -1331,6 +1533,9 @@ int main() {
         {"file safety", test_file_safety},
         {"map detection", test_map_detection},
         {"map layers", test_map_layers},
+        {"geometry edits", test_geometry_edit},
+        {"surfaces", test_surfaces},
+        {"prefabs", test_prefabs},
         {"math and TGA", test_math_and_tga},
         {"IWI decoding", test_iwi_decoding},
         {"IWI errors", test_iwi_errors},

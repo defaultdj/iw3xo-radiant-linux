@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := all
 CXX ?= g++
 AR ?= ar
 
@@ -22,6 +23,9 @@ CORE_SOURCES := \
 	linux/src/text.cpp \
 	linux/src/entities.cpp \
 	linux/src/brushes.cpp \
+	linux/src/geometry_edit.cpp \
+	linux/src/prefabs.cpp \
+	linux/src/surfaces.cpp \
 	linux/src/bsp.cpp \
 	linux/src/effects.cpp \
 	linux/src/image.cpp \
@@ -31,6 +35,28 @@ CORE_SOURCES := \
 	linux/src/process.cpp \
 	linux/src/build.cpp
 APP_SOURCES := linux/src/main.cpp
+GUI_PKGS := Qt6OpenGLWidgets Qt6Widgets libzip
+GUI ?= $(shell pkg-config --exists $(GUI_PKGS) 2>/dev/null && echo 1 || echo 0)
+$(OBJ_DIR)/editor.o $(OBJ_DIR)/viewport.o $(OBJ_DIR)/materials.o $(OBJ_DIR)/tests/editor_test.o: CPPFLAGS += -fPIC $(shell pkg-config --cflags $(GUI_PKGS))
+ifeq ($(GUI),1)
+APP_SOURCES += linux/src/editor.cpp linux/src/viewport.cpp linux/src/materials.cpp
+$(OBJ_DIR)/main.o: CPPFLAGS += -DIW3XO_GUI
+APP_LIBS := $(shell pkg-config --libs $(GUI_PKGS))
+endif
+# Invalidate main when switching between desktop and CLI builds.
+$(OBJ_DIR)/main.o: $(OBJ_DIR)/gui-$(GUI)
+$(OBJ_DIR)/gui-$(GUI):
+	@mkdir -p $(dir $@)
+	@rm -f $(OBJ_DIR)/gui-0 $(OBJ_DIR)/gui-1
+	@touch $@
+
+.PHONY: check-gui
+check-gui: $(BUILD_DIR)/iw3xo-editor-tests
+	QT_QPA_PLATFORM=offscreen $<
+
+$(BUILD_DIR)/iw3xo-editor-tests: $(OBJ_DIR)/tests/editor_test.o $(OBJ_DIR)/editor.o $(OBJ_DIR)/viewport.o $(OBJ_DIR)/materials.o $(CORE_LIB)
+	$(CXX) $(CXXFLAGS) $(STD_FLAGS) $(PTHREAD_FLAGS) -o $@ $^ $(shell pkg-config --libs $(GUI_PKGS))
+
 TEST_SOURCES := linux/tests/test_main.cpp
 
 CORE_OBJECTS := $(patsubst linux/src/%.cpp,$(OBJ_DIR)/%.o,$(CORE_SOURCES))
@@ -46,7 +72,7 @@ app: $(APP)
 core: $(CORE_LIB)
 
 $(APP): $(APP_OBJECTS) $(CORE_LIB)
-	$(CXX) $(CXXFLAGS) $(STD_FLAGS) $(PTHREAD_FLAGS) -o $@ $(APP_OBJECTS) $(CORE_LIB)
+	$(CXX) $(CXXFLAGS) $(STD_FLAGS) $(PTHREAD_FLAGS) -o $@ $(APP_OBJECTS) $(CORE_LIB) $(APP_LIBS)
 
 $(TEST_APP): $(TEST_OBJECTS) $(CORE_LIB)
 	$(CXX) $(CXXFLAGS) $(STD_FLAGS) $(PTHREAD_FLAGS) -o $@ $(TEST_OBJECTS) $(CORE_LIB)
@@ -76,4 +102,4 @@ install: app
 
 PREFIX ?= /usr/local
 
--include $(CORE_OBJECTS:.o=.d) $(APP_OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
+-include $(CORE_OBJECTS:.o=.d) $(APP_OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d) $(OBJ_DIR)/tests/editor_test.d

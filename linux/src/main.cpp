@@ -17,6 +17,10 @@
 #include <string_view>
 #include <vector>
 
+#ifdef IW3XO_GUI
+int run_editor(int argc, char** argv, const char* path);
+#endif
+
 namespace {
 
 using iw3xo::text::ParseError;
@@ -26,6 +30,9 @@ void help(std::ostream& output) {
         "iw3xo-radiant native Linux core\n"
         "\n"
         "Usage:\n"
+#ifdef IW3XO_GUI
+        "  iw3xo-radiant [gui [FILE.map]]\n"
+#endif
         "  iw3xo-radiant version\n"
         "  iw3xo-radiant paths\n"
         "  iw3xo-radiant entities list FILE\n"
@@ -713,6 +720,14 @@ int run_command(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef IW3XO_GUI
+    if (argc == 1 || std::string_view(argv[1]) == "gui") {
+        if (argc > 3) return usage_error("gui expects at most one map path");
+        return run_editor(argc, argv, argc == 3 ? argv[2] : nullptr);
+    }
+    if (argc == 2 && std::string_view(argv[1]).ends_with(".map"))
+        return run_editor(argc, argv, argv[1]);
+#endif
     if (argc < 2) {
         help(std::cout);
         return 0;
