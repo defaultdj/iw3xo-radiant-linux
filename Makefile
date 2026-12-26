@@ -16,6 +16,7 @@ VERSION_DEFINE := -DIW3XO_VERSION=\"$(VERSION)\"
 CORE_SOURCES := \
 	linux/src/text.cpp \
 	linux/src/entities.cpp \
+	linux/src/brushes.cpp \
 	linux/src/effects.cpp \
 	linux/src/image.cpp \
 	linux/src/math.cpp \

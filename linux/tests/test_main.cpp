@@ -1,3 +1,4 @@
+#include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
 #include "iw3xo/entities.hpp"
 #include "iw3xo/image.hpp"
@@ -116,6 +117,45 @@ void test_repository_map() {
     const auto extracted = iw3xo::entities::extract(source, document);
     CHECK(extracted.find("iwmap") == std::string::npos);
     CHECK(extracted.find("classname") != std::string::npos);
+}
+
+void test_brushes() {
+    const std::string path = "assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map";
+    const auto source = iw3xo::text::read_file(path);
+    const auto brush_list = iw3xo::brushes::parse(source, path);
+    CHECK(brush_list.size() == 16);
+    CHECK(brush_list[0].entity_index == 1);
+    CHECK(brush_list[0].index == 0);
+    CHECK(brush_list[0].kind == "legacy");
+    CHECK(brush_list[0].contents == "detail");
+    CHECK(brush_list[0].layer == "000_Global/DYN_BRUSHES");
+    CHECK(brush_list[0].planes.size() == 6);
+    CHECK(brush_list[0].planes[0].material == "ap_stairs");
+    CHECK(brush_list[0].planes[0].arguments.find("lightmap_gray") != std::string::npos);
+
+    const std::string compact =
+        "iwmap 4\n"
+        "{\n\"classname\" \"worldspawn\"\n{\nbrushDef2\n{\n"
+        "(0 0 0)(1 0 0)(0 1 0) test/mat 1 2 3\n"
+        "}\n}\n}\n";
+    const auto compact_brushes = iw3xo::brushes::parse(compact, "compact.map");
+    CHECK(compact_brushes.size() == 1);
+    CHECK(compact_brushes[0].kind == "brushDef2");
+    CHECK(compact_brushes[0].planes.size() == 1);
+    const auto normal = compact_brushes[0].planes[0].normal();
+    CHECK(std::abs(normal[0]) < 0.0001F);
+    CHECK(std::abs(normal[1]) < 0.0001F);
+    CHECK(std::abs(normal[2] - 1.0F) < 0.0001F);
+    CHECK(std::abs(compact_brushes[0].planes[0].distance()) < 0.0001F);
+
+    bool invalid_plane = false;
+    try {
+        static_cast<void>(iw3xo::brushes::parse(
+            "{\n{\n(0 0 0) broken\n}\n}\n", "broken.map"));
+    } catch (const iw3xo::text::ParseError&) {
+        invalid_plane = true;
+    }
+    CHECK(invalid_plane);
 }
 
 void test_script_models() {
@@ -281,6 +321,7 @@ int main() {
     const std::vector<std::pair<std::string, std::function<void()>>> tests{
         {"text and entities", test_text_and_entities},
         {"repository map", test_repository_map},
+        {"brushes", test_brushes},
         {"script models", test_script_models},
         {"repository effect", test_repository_effect},
         {"effect types and errors", test_effect_types_and_errors},

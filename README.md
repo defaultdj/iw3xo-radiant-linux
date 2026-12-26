@@ -113,7 +113,7 @@ ___
 ___
 ## Native Linux core
 
-Отдельная нативная Linux-часть уже доступна: сборка через `make`, чтение и редактирование entity-данных карт, parser/validator/normalizer для `iwfx`, POSIX process runner, math и TGA export. Подробности, команды и честная feature matrix: [docs/LINUX_PORT.md](docs/LINUX_PORT.md).
+Отдельная нативная Linux-часть уже доступна: сборка через `make`, чтение и редактирование entity-данных карт, parser brush/plane-данных, parser/validator/normalizer для `iwfx`, POSIX process runner, math и TGA export. Подробности, команды и честная feature matrix: [docs/LINUX_PORT.md](docs/LINUX_PORT.md).
 
 ```sh
 make -j2 all

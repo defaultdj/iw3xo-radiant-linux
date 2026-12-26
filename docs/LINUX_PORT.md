@@ -10,6 +10,8 @@
   - список entities, получение и установка property;
   - extraction entities без потери brush-содержимого;
   - поиск `script_model`/`dyn_model`, origin и angles;
+  - нативный parser legacy/`brushDef2` brush’ов: planes, material, contents, layer;
+  - normal и distance для каждой plane для future geometry/renderer backends;
   - атомарная запись через временный файл, `fsync` и `rename`.
 - **Текстовый формат `iwfx`**:
   - lexer с номерами строк/колонок и обработкой комментариев;
@@ -51,6 +53,8 @@ build/linux/iw3xo-radiant entities set map.map 2 targetname "new name"
 build/linux/iw3xo-radiant entities set map.map 2 targetname "new name" -o changed.map
 build/linux/iw3xo-radiant entities models map.map --include-dynamic
 build/linux/iw3xo-radiant entities extract map.map -o entities.map
+build/linux/iw3xo-radiant entities brushes map.map
+build/linux/iw3xo-radiant entities planes map.map
 
 # Effects
 build/linux/iw3xo-radiant effects validate effect.efx
@@ -68,6 +72,7 @@ build/linux/iw3xo-radiant run --cwd /path/to/work -- /path/to/compiler arg1 arg2
 | Возможность оригинального Radiant |Linux core| Комментарий |
 |---|---|---|
 | Entity properties и script models | Да | Нативный parser/editor |
+| Brush/plane inspection и geometry | Да | Legacy и brushDef2, normal/distance |
 | `iwfx` text parsing и normalization | Да | Не conversion в игровой binary format |
 | External process execution | Да | Нативные программы; `.bat` не исполняются directly |
 | TGA и math primitives | Да | Библиотека core |

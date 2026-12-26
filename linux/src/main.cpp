@@ -1,3 +1,4 @@
+#include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
 #include "iw3xo/entities.hpp"
 #include "iw3xo/platform.hpp"
@@ -29,6 +30,8 @@ void help(std::ostream& output) {
         "  iw3xo-radiant entities models FILE [--include-dynamic]\n"
         "  iw3xo-radiant entities extract FILE [-o OUTPUT]\n"
         "  iw3xo-radiant entities validate FILE\n"
+        "  iw3xo-radiant entities brushes FILE\n"
+        "  iw3xo-radiant entities planes FILE\n"
         "  iw3xo-radiant effects info FILE\n"
         "  iw3xo-radiant effects validate FILE\n"
         "  iw3xo-radiant effects normalize FILE [-o OUTPUT]\n"
@@ -108,13 +111,46 @@ int entities_command(int argc, char** argv) {
     const std::string command = argv[2];
 
     if (command == "list" || command == "validate" || command == "models" ||
-        command == "extract") {
+        command == "extract" || command == "brushes" || command == "planes") {
         if (argc < 4) {
             return usage_error("entities " + command + " requires FILE");
         }
         const std::string path = argv[3];
         const std::string source = iw3xo::text::read_file(path);
         const auto document = iw3xo::entities::parse(source, path);
+
+        if (command == "brushes" || command == "planes") {
+            if (argc != 4) {
+                return usage_error("entities " + command + " does not accept extra arguments");
+            }
+            const auto brush_list = iw3xo::brushes::parse(source, path);
+            if (command == "brushes") {
+                for (const auto& brush : brush_list) {
+                    std::cout << "entity=" << (brush.entity_index + 1)
+                              << " brush=" << (brush.index + 1)
+                              << " type=\"" << iw3xo::text::json_escape(brush.kind) << "\""
+                              << " planes=" << brush.planes.size()
+                              << " contents=\"" << iw3xo::text::json_escape(brush.contents)
+                              << "\" layer=\"" << iw3xo::text::json_escape(brush.layer) << "\"\n";
+                }
+            } else {
+                for (const auto& brush : brush_list) {
+                    for (std::size_t index = 0; index < brush.planes.size(); ++index) {
+                        const auto& plane = brush.planes[index];
+                        const auto normal = plane.normal();
+                        std::cout << "entity=" << (brush.entity_index + 1)
+                                  << " brush=" << (brush.index + 1)
+                                  << " plane=" << (index + 1)
+                                  << " material=\"" << iw3xo::text::json_escape(plane.material)
+                                  << "\" normal=\"" << normal[0] << ' ' << normal[1] << ' '
+                                  << normal[2] << "\" distance=\"" << plane.distance()
+                                  << "\" arguments=\"" << iw3xo::text::json_escape(plane.arguments)
+                                  << "\"\n";
+                    }
+                }
+            }
+            return 0;
+        }
 
         if (command == "list") {
             for (std::size_t index = 0; index < document.entities.size(); ++index) {
