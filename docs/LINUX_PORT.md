@@ -78,6 +78,7 @@ build/linux/iw3xo-radiant entities get map.map 2 classname
 build/linux/iw3xo-radiant entities set map.map 2 targetname "new name"
 build/linux/iw3xo-radiant entities set map.map 2 targetname "new name" -o changed.map
 build/linux/iw3xo-radiant entities models map.map --include-dynamic
+build/linux/iw3xo-radiant entities models map.map --include-prefabs
 build/linux/iw3xo-radiant entities extract map.map -o entities.map
 build/linux/iw3xo-radiant entities brushes map.map
 build/linux/iw3xo-radiant entities planes map.map
@@ -152,6 +153,7 @@ BSP API использует zero-based индексы, а номера brush-о
 | 5 | CRLF-карты | при добавлении свойства вставлялся одиночный `LF` → смешанные переводы строк | стиль перевода строки определяется по файлу и сохраняется |
 
 | 6 | Ложное «OK» на не-картах | `entities validate RadiantFilters.txt` → `OK (65 entities)`, `iw3xradiant.def` → `OK (0 entities)`, библиотека материалов → `OK (4 entities)` | документ без заголовка `iwmap` и без единого `classname`/`def` отвергается как не-map; фрагменты из `entities extract` остаются валидными |
+| 7 | Бинарный ввод после 64 КиБ | NUL за пределами первых 64 КиБ мог обойти проверку и передать binary asset в text lexer | проверяется весь источник; регрессионный тест с NUL за этой границей покрыт |
 
 Известные особенности, оставленные сознательно:
 
@@ -178,9 +180,9 @@ iwmap 4
 
 Это объявления слоёв. Привязки браш→слой в этих файлах нет (ключевого слова `layer` в них не встречается), поэтому `layer` в выводе пустой — для настоящих карт CoD4 это норма. Слои понадобятся, когда появится запись карт (сохранение/фильтры), тогда шапку нужно парсить и переносить.
 
-Ещё две особенности реальных карт, важные для следующих шагов:
+Ещё две особенности реальных карт:
 
-- `misc_prefab` ссылается на другой `.map` через `"model" "prefabs/.../name.map"` — `entities models` такие ссылки не показывает (он только про `script_model`/`dyn_model`);
+- `misc_prefab` ссылается на другой `.map` через `"model" "prefabs/.../name.map"`. Такие ссылки теперь доступны через `entities models --include-prefabs`; по умолчанию вывод остаётся только про `script_model`/`dyn_model`;
 - сущности нового стиля имеют и `"def" "light_point_linear"`, и `"classname" "light"` — `classname` присутствует всегда (68/68 в `mp_backlot`), так что фильтры по classname работают.
 
 Для формата заведена фикстура `assets/map_source/prefabs/_iw3xo/iwmap4_layers_crlf.map`: шапка со слоями, legacy-браш worldspawn, def-сущность и prefab-ссылка, CRLF — она проверяется в тестах и в Linux-workflow.

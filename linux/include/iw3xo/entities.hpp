@@ -37,6 +37,7 @@ struct ScriptModel {
     float origin[3] = {0.0F, 0.0F, 0.0F};
     float angles[3] = {0.0F, 0.0F, 0.0F};
     bool dynamic = false;
+    bool prefab = false; // misc_prefab; returned only when include_prefabs is true
 };
 
 [[nodiscard]] Document parse(const std::string& source,
@@ -52,7 +53,8 @@ struct ScriptModel {
                                        const std::string& value);
 
 [[nodiscard]] std::vector<ScriptModel> script_models(const Document& document,
-                                                     bool include_dynamic = false);
+                                                     bool include_dynamic = false,
+                                                     bool include_prefabs = false);
 
 // True when the document really is an iwmap file: it declares an 'iwmap' header
 // or contains at least one entity with a classname/def property. Brace-based text

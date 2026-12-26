@@ -579,7 +579,9 @@ void test_script_models() {
         "{\n\"classname\" \"dyn_model\"\n\"model\" \"models/dyn.xmodel\"\n}\n"
         "{\n\"classname\" \"script_model\"\n\"model\" \"*16\"\n}\n"
         "{\n\"classname\" \"script_model\"\n\"model\" \"excluded\"\n"
-        "\"script_exploder\" \"1\"\n}\n";
+        "\"script_exploder\" \"1\"\n}\n"
+        "{\n\"classname\" \"misc_prefab\"\n\"model\" \"prefabs/test.map\"\n"
+        "\"origin\" \"7 8 9\"\n}\n";
     const auto document = iw3xo::entities::parse(source);
     const auto regular = iw3xo::entities::script_models(document);
     CHECK(regular.size() == 1);
@@ -588,6 +590,17 @@ void test_script_models() {
     const auto with_dynamic = iw3xo::entities::script_models(document, true);
     CHECK(with_dynamic.size() == 2);
     CHECK(with_dynamic[1].dynamic);
+    const auto with_prefabs = iw3xo::entities::script_models(document, false, true);
+    CHECK(with_prefabs.size() == 2);
+    CHECK(with_prefabs[1].prefab);
+    CHECK(!with_prefabs[1].dynamic);
+    CHECK(with_prefabs[1].classname == "misc_prefab");
+    CHECK(with_prefabs[1].model == "prefabs/test.map");
+    CHECK(with_prefabs[1].origin[0] == 7.0F);
+    CHECK(with_prefabs[1].origin[1] == 8.0F);
+    CHECK(with_prefabs[1].origin[2] == 9.0F);
+    const auto with_all = iw3xo::entities::script_models(document, true, true);
+    CHECK(with_all.size() == 3);
 }
 
 void test_repository_effect() {
@@ -1009,6 +1022,9 @@ void test_map_detection() {
     expect_binary(std::string("\x19\x00\x00\x99\xa6\x71\xc1", 7));   // .xmodel v25
     expect_binary(std::string("IW\x69\x06\x0d\x00", 6));                // .iwi v6
     expect_binary(std::string("IBSP\x16\x00\x00\x00", 8));              // .d3dbsp v22
+    std::string late_binary(65536 + 32, ' ');
+    late_binary[65536 + 7] = '\0';
+    expect_binary(late_binary);
 
     // A header or a classname/def property marks a real document, and an
     // entity fragment produced by 'entities extract' stays valid.
@@ -1039,6 +1055,11 @@ void test_map_detection() {
     CHECK(entities::property(document.entities[2], "classname") == "misc_prefab");
     CHECK(entities::property(document.entities[2], "model") ==
           "prefabs/lamps/floodlight_hotspot.map");
+    const auto prefabs = entities::script_models(document, false, true);
+    CHECK(prefabs.size() == 1);
+    CHECK(prefabs[0].prefab);
+    CHECK(prefabs[0].classname == "misc_prefab");
+    CHECK(prefabs[0].model == "prefabs/lamps/floodlight_hotspot.map");
 
     const auto brush_list = brushes::parse(source, path);
     CHECK(brush_list.size() == 1);

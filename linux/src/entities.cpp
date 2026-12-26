@@ -43,8 +43,7 @@ namespace {
 // the lexer used to walk them as text: a real .xmodel failed with a misleading
 // "unterminated quoted string" instead of saying the file is not an iwmap.
 void require_text(std::string_view source, const std::string& source_name) {
-    const std::size_t probe = std::min<std::size_t>(source.size(), 65536);
-    if (std::string_view(source.data(), probe).find('\0') != std::string_view::npos) {
+    if (source.find('\0') != std::string_view::npos) {
         throw text::ParseError(source_name, 1, 1,
                                "file contains binary data (NUL bytes), not an iwmap");
     }
@@ -222,7 +221,8 @@ std::string set_property(const std::string& source, const Document& document,
     return result;
 }
 
-std::vector<ScriptModel> script_models(const Document& document, bool include_dynamic) {
+std::vector<ScriptModel> script_models(const Document& document, bool include_dynamic,
+                                       bool include_prefabs) {
     std::vector<ScriptModel> result;
     result.reserve(32);
 
@@ -230,8 +230,9 @@ std::vector<ScriptModel> script_models(const Document& document, bool include_dy
         const Entity& entity = document.entities[index];
         const std::string classname = text::lowercase(property(entity, "classname"));
         const bool dynamic = classname == "dyn_model";
+        const bool prefab = classname == "misc_prefab";
         if ((classname.find("script_model") == std::string::npos &&
-             !(include_dynamic && dynamic)) ||
+             !(include_dynamic && dynamic) && !(include_prefabs && prefab)) ||
             find_property(entity, "script_exploder") != nullptr ||
             find_property(entity, "script_gameobjectname") != nullptr) {
             continue;
@@ -247,6 +248,7 @@ std::vector<ScriptModel> script_models(const Document& document, bool include_dy
         script_model.classname = property(entity, "classname");
         script_model.model = model->value;
         script_model.dynamic = dynamic;
+        script_model.prefab = prefab;
 
         const auto origin = parse_vector(property(entity, "origin"), 3);
         const auto angles = parse_vector(property(entity, "angles"), 3);

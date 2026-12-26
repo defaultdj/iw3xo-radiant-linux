@@ -30,7 +30,7 @@ void help(std::ostream& output) {
         "  iw3xo-radiant entities list FILE\n"
         "  iw3xo-radiant entities get FILE INDEX KEY\n"
         "  iw3xo-radiant entities set FILE INDEX KEY VALUE [-o OUTPUT]\n"
-        "  iw3xo-radiant entities models FILE [--include-dynamic]\n"
+        "  iw3xo-radiant entities models FILE [--include-dynamic] [--include-prefabs]\n"
         "  iw3xo-radiant entities extract FILE [-o OUTPUT]\n"
         "  iw3xo-radiant entities validate FILE\n"
         "  iw3xo-radiant entities brushes FILE\n"
@@ -235,19 +235,24 @@ int entities_command(int argc, char** argv) {
         }
         if (command == "models") {
             bool include_dynamic = false;
+            bool include_prefabs = false;
             for (int index = 4; index < argc; ++index) {
                 if (std::string_view(argv[index]) == "--include-dynamic") {
                     include_dynamic = true;
+                } else if (std::string_view(argv[index]) == "--include-prefabs") {
+                    include_prefabs = true;
                 } else {
                     return usage_error("unknown entities models option");
                 }
             }
-            for (const auto& model : iw3xo::entities::script_models(document, include_dynamic)) {
+            for (const auto& model : iw3xo::entities::script_models(
+                     document, include_dynamic, include_prefabs)) {
                 std::cout << (model.entity_index + 1) << ": " << model.classname
                           << " model=\"" << iw3xo::text::json_escape(model.model) << "\" origin=\""
                           << model.origin[0] << ' ' << model.origin[1] << ' ' << model.origin[2]
                           << "\" angles=\"" << model.angles[0] << ' ' << model.angles[1] << ' '
-                          << model.angles[2] << "\"" << (model.dynamic ? " dynamic" : "") << '\n';
+                          << model.angles[2] << "\"" << (model.dynamic ? " dynamic" : "")
+                          << (model.prefab ? " prefab" : "") << '\n';
             }
             return 0;
         }
