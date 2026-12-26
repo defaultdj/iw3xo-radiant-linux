@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Local and CI entry point. No network, agent invocations, commits or game writes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${1:-status}
+case "$mode" in
+  status)
+    git status --short --branch | sed -n '1,12p'
+    git log -1 --oneline
+    cat docs/PORT_NEXT.md
+    exit 0 ;;
+  core) dir=build/linux-cli; targets=(GUI=0 app check) ;;
+  check|maps) dir=build/linux; targets=(GUI=1 app check check-gui) ;;
+  *) echo 'Usage: tools/port [status|core|check|maps]' >&2; exit 2 ;;
+esac
+if [[ "$mode" == maps ]]; then
+  : "${COD4_ROOT:?Set COD4_ROOT to the game directory containing map_source}"
+  maps=("$COD4_ROOT/map_source/mp_test.map" "$COD4_ROOT/map_source/mp_backlot_geo.map")
+  for file in "${maps[@]}"; do
+    [[ -r "$file" ]] || { echo "Missing map: $file" >&2; exit 2; }
+  done
+fi
+if [[ "$mode" != core ]]; then
+  pkg-config --print-errors --exists Qt6Widgets Qt6OpenGLWidgets libzip
+fi
+mkdir -p "$dir"
+log="$dir/port-$mode.log"
+trap 'rc=$?; echo "Failed ($rc). See $log" >&2; tail -n 16 "$log" >&2; exit "$rc"' ERR
+make -j"${JOBS:-2}" BUILD_DIR="$dir" "${targets[@]}" >"$log" 2>&1
+app="$dir/iw3xo-radiant"
+"$app" entities validate assets/map_source/prefabs/_iw3xo/iwmap4_layers_crlf.map >>"$log" 2>&1
+"$app" entities validate assets/map_source/prefabs/_iw3xo/dynamic_collision_bmodels.map >>"$log" 2>&1
+"$app" effects validate assets/bin/IW3xRadiant/fx/iw3xradiant_def.efx >>"$log" 2>&1
+if [[ "$mode" == maps ]]; then
+  for file in "${maps[@]}"; do
+    QT_QPA_PLATFORM=offscreen "$dir/iw3xo-editor-tests" "$file" >>"$log" 2>&1
+    echo "Editor round trip OK on a temporary copy of ${file##*/}"
+  done
+fi
+grep 'test groups passed' "$log"
+echo "$mode OK • $app • $log"

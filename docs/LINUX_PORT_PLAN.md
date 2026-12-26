@@ -1,8 +1,8 @@
 # Полный native Linux port
 
-Цель этого форка — не запуск Windows-версии через Wine, а нативная Linux-реализация каждого
-компонента. Текущий `linux/` core и CLI — только первый этап; они не заменяют графический
-Radiant, game integration или compilers.
+Цель форка — нативная реализация редактора карт CoD4 и инструментов SDK для Linux.
+Ближайшие задачи и критерии приёмки находятся в [PORT_NEXT.md](PORT_NEXT.md).
+Команда `tools/port status` выводит эту очередь вместе с состоянием Git.
 
 ## Принципы миграции
 
@@ -27,10 +27,10 @@ Radiant, game integration или compilers.
 | Map/light batch orchestration | Native `map build` | Native compiler backends и end-to-end real-map build |
 | Fastfile compilation | Не портирован | Native linker orchestration, path/language handling и tests |
 | CreateFX conversion | Не портирован | Native conversion of effects to game assets |
-| Xmodel/model loading | Не портирован | Native loader и validation tests |
-| BSP/model/texture preview | Не портирован | Native scene loading и renderer/backend |
-| ImGui/MFC graphical editor | Не портирован | Native GUI frontend with usable editing workflows |
-| D3D9 renderer/game view | Не портирован | Native renderer backend; no D3D9 dependency |
+| XModel | Частично | Статические поверхности v25 читаются. Остались дополнительные варианты и привязки к костям |
+| Просмотр ресурсов | Частично | Модели, материалы и IWI видны в .map. Нужен просмотр BSP |
+| Графический редактор | Частично | Qt 6, свойства, одиночные браши. Нужны групповые операции, CSG и правка граней |
+| Рендеринг | Частично | OpenGL 3.3. Остались игровые материалы, освещение и вода |
 | Injection/hooks/memory access | Не портирован | Replace with native game IPC/integration; no Windows injection |
 | Live-link/dvars/console | Не портирован | Native protocol/client backend and tests |
 | PhysX movement/prefabs | Не портирован | Native physics backend or explicit replacement |
@@ -38,13 +38,11 @@ Radiant, game integration или compilers.
 
 ## Порядок работы
 
-1. Стабилизировать существующий native core и сохранить все текущие fixtures/tests.
-2. Finish native build orchestration, then port fastfile and compiler backends.
-3. Define native game IPC/protocol and renderer interfaces before GUI work.
-4. Port model/scene loaders and preview backends.
-5. Port graphical editor and editing commands onto the native core.
-6. Replace PhysX, live-link, updater and remaining Windows-only integrations.
-7. Remove legacy Windows entry points only when their native replacements pass end-to-end tests.
+1. Развивать редактирование карт и проверять совместимость сохранённых файлов.
+2. Сокращать расхождения в отрисовке и чтении ресурсов, сохраняя тесты ядра и CLI.
+3. Портировать компиляторы карт, освещения и fastfile, затем проверить сборку карты целиком.
+4. Реализовать игровой протокол, физику и остальные интеграции по мере готовности зависимостей.
+5. Сохранять исходные Windows-точки входа до сквозной проверки замены.
 
 ## Definition of done для всего форка
 

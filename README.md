@@ -1,5 +1,10 @@
+## Нативный редактор для Linux
 
+Для сборки нужны C++20, Make, Qt 6 Widgets и OpenGL Widgets, libzip и pkg-config.
+Выполните `tools/port check`, затем `build/linux/iw3xo-radiant`.
+Откройте карту через Ctrl+O или создайте новую через Ctrl+N.
 
+[Управление и ограничения](docs/LINUX_PORT.md) · [Очередь задач](docs/PORT_NEXT.md) · [Порядок работы](AGENTS.md)
 
 <h2 align="center">iw3xo-radiant // a radiant modification for Call of Duty 4</h1>
 
