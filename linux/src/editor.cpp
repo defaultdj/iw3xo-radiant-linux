@@ -10,6 +10,7 @@
 #include <QFormLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QSet>
 #include <QStackedWidget>
 #include <cstdio>
 #include <span>
@@ -49,10 +50,31 @@ struct Scene {
     std::map<int, surfaces::Mesh> world;
     std::vector<prefabs::Draw> draws;
     std::vector<Marker> markers;
-    int selection = -1;
-    int brush = -1, entityCount = 0;
+    int entityCount = 0;
+    // Entity IDs identify whole instances. Local brush IDs start after the entities.
+    QSet<int> selected;
     std::vector<brushes::Brush> blocks;
-    int picked() const { return brush < 0 ? selection : entityCount + brush; }
+    int brush() const {
+        if (selected.size() != 1 || *selected.begin() < entityCount)
+            return -1;
+        return *selected.begin() - entityCount;
+    }
+    bool editableBrushes() const {
+        return !selected.empty() && std::all_of(selected.begin(), selected.end(), [&](int id) {
+            const int i = id - entityCount;
+            return i >= 0 && i < int(blocks.size()) && blocks[i].kind == "legacy";
+        });
+    }
+    bool highlighted(int id) const {
+        if (id <= 0)
+            return false;
+        if (selected.contains(id))
+            return true;
+        if (id < entityCount)
+            return false;
+        const int owner = blocks.at(id - entityCount).entity_index;
+        return owner > 0 && selected.contains(owner);
+    }
     void geometry(std::vector<brushes::Brush> parsed, int count) {
         entityCount = count;
         blocks = std::move(parsed);
@@ -111,7 +133,8 @@ class View : public QWidget {
     double yaw = .7, pitch = .6;
     int mode;
     bool fitted = false;
-    enum class Drag { None, Draw, Move };
+    enum class Drag { None, Draw, Move, Click };
+    int pressed = -1;
     Drag drag = Drag::None;
     QPointF start;
     Vec3 snapped(QPointF p) const {
@@ -138,12 +161,13 @@ class View : public QWidget {
     QPointF screen(const Vec3 &v) const { return center() + pan + zoom * project(v); }
 
   public:
-    std::function<void(int)> select;
+    std::function<void(int, bool)> select;
     std::function<void(Vec3, Vec3)> create;
     std::function<void(Vec3)> moveBrush;
     double grid = 8, depth = 0, thickness = 64;
     bool drawing = false;
     void cancel() {
+        pressed = -1;
         drag = Drag::None;
         update();
     }
@@ -207,7 +231,7 @@ class View : public QWidget {
         double best = 10;
         int hit = -1;
         for (auto &m : scene.markers) {
-            if (!scene.showMarkers && m.owner != scene.selection)
+            if (!scene.showMarkers && !scene.highlighted(m.owner))
                 continue;
             auto d = QLineF(screen(m.point), last).length();
             if (d < best) {
@@ -227,9 +251,15 @@ class View : public QWidget {
                     hit = l.owner;
                 }
             }
-        select(hit);
-        if (mode != 3 && hit >= scene.entityCount && scene.brush >= 0 &&
-            scene.blocks.at(scene.brush).kind == "legacy")
+        const bool toggle = event->modifiers().testFlag(Qt::ShiftModifier);
+        if (!toggle && mode != 3 && scene.selected.size() > 1 && scene.selected.contains(hit)) {
+            // A click narrows the selection only once we know it wasn't a group drag.
+            pressed = hit;
+            drag = scene.editableBrushes() ? Drag::Move : Drag::Click;
+            return;
+        }
+        select(hit, toggle);
+        if (!toggle && mode != 3 && scene.editableBrushes())
             drag = Drag::Move;
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
@@ -237,9 +267,12 @@ class View : public QWidget {
             return;
         last = event->position();
         auto action = drag;
+        const int hit = pressed;
         cancel();
-        if (action == Drag::Move) {
-            if (delta() != Vec3{})
+        if (action == Drag::Move || action == Drag::Click) {
+            if (delta() == Vec3{} && hit >= 0)
+                select(hit, false);
+            else if (action == Drag::Move && delta() != Vec3{})
                 moveBrush(delta());
             return;
         }
@@ -287,10 +320,7 @@ class View : public QWidget {
         }
         const QColor solid("#a3c4da"), mesh("#61b89d"), active("#ffb550");
         for (auto &l : scene.visible()) {
-            bool highlight = l.owner == scene.picked() && l.owner != 0;
-            if (scene.brush < 0 && scene.selection > 0 && l.owner >= scene.entityCount)
-                highlight =
-                    int(scene.blocks[l.owner - scene.entityCount].entity_index) == scene.selection;
+            const bool highlight = scene.highlighted(l.owner);
             p.setPen(highlight ? active : l.mesh ? mesh : solid);
             auto shift = highlight && drag == Drag::Move ? zoom * project(delta()) : QPointF{};
             p.drawLine(screen(l.edge[0]) + shift, screen(l.edge[1]) + shift);
@@ -304,7 +334,7 @@ class View : public QWidget {
         }
         p.setBrush(active);
         for (auto &m : scene.markers)
-            if (m.owner == scene.selection)
+            if (scene.highlighted(m.owner))
                 p.drawEllipse(screen(m.point), 6, 6);
         if (drag == Drag::Draw) {
             auto rect = QRectF(screen(anchor()), screen(cursorPoint())).normalized();
@@ -372,7 +402,8 @@ class Editor : public QMainWindow {
     struct Edit {
         size_t start;
         std::string before, after;
-        int row, beforeBrush, afterBrush;
+        int row;
+        QSet<int> beforeSelection, afterSelection;
         bool geometry;
     };
     std::vector<Edit> history;
@@ -381,8 +412,8 @@ class Editor : public QMainWindow {
     QLineEdit *material = new QLineEdit("ch_tile_floor05");
     QLabel *dimensions = new QLabel;
     bool editable() const {
-        return scene.brush >= 0 && scene.brush < int(scene.blocks.size()) &&
-               scene.blocks[scene.brush].kind == "legacy";
+        const int index = scene.brush();
+        return index >= 0 && index < int(scene.blocks.size()) && scene.blocks[index].kind == "legacy";
     }
 
     void stats() {
@@ -396,15 +427,20 @@ class Editor : public QMainWindow {
                 .arg(scene.skipped + (scene.showPrefabs ? scene.prefabSkipped : 0)));
     }
     void refresh() {
-        for (auto action : {clone, remove, resizeBrush, paint})
+        const bool groupEditable = scene.editableBrushes();
+        clone->setEnabled(groupEditable);
+        remove->setEnabled(groupEditable);
+        for (auto action : {resizeBrush, paint})
             action->setEnabled(editable());
         draw->setEnabled(!doc.entities.empty());
-        dimensions->setText("");
+        dimensions->setText(scene.selected.size() > 1
+                                ? QString("%1 selected").arg(scene.selected.size())
+                                : QString{});
         if (editable()) {
-            auto bounds = brushes::bounds(scene.blocks[scene.brush]);
+            auto bounds = brushes::bounds(scene.blocks[scene.brush()]);
             if (bounds.valid)
                 dimensions->setText(QString("Brush %1    %2 × %3 × %4")
-                                        .arg(scene.brush)
+                                        .arg(scene.brush())
                                         .arg(bounds.maximum[0] - bounds.minimum[0])
                                         .arg(bounds.maximum[1] - bounds.minimum[1])
                                         .arg(bounds.maximum[2] - bounds.minimum[2]));
@@ -418,13 +454,17 @@ class Editor : public QMainWindow {
         plan->update();
         orbit->update();
         if (gpu) {
-            gpu->selection = scene.picked();
             gpu->update();
         }
     }
-    void inspect(int row) {
-        scene.brush = -1;
-        scene.selection = row;
+    void inspect(QSet<int> ids) {
+        plan->cancel();
+        scene.selected = std::move(ids);
+        const int id = scene.selected.size() == 1 ? *scene.selected.begin() : -1;
+        const int brush = scene.brush();
+        const int row = brush < 0 ? id : int(scene.blocks.at(brush).entity_index);
+        const QSignalBlocker blocker(list);
+        list->setCurrentRow(row);
         table->setRowCount(0);
         key->clear();
         value->clear();
@@ -435,6 +475,8 @@ class Editor : public QMainWindow {
                 table->setItem(n, 0, new QTableWidgetItem(QString::fromStdString(prop.key)));
                 table->setItem(n, 1, new QTableWidgetItem(QString::fromStdString(prop.value)));
             }
+        if (editable() && !scene.blocks[brush].planes.empty())
+            material->setText(QString::fromStdString(scene.blocks[brush].planes.front().material));
         refresh();
     }
     QString label(int i) const {
@@ -444,16 +486,7 @@ class Editor : public QMainWindow {
             .arg(QString::fromStdString(entities::property(e, "classname")),
                  QString::fromStdString(entities::property(e, "model")));
     }
-    void choose(int row, int brush) {
-        filter->clear();
-        list->setCurrentRow(row);
-        inspect(row);
-        scene.brush = brush;
-        if (editable() && !scene.blocks[brush].planes.empty())
-            material->setText(QString::fromStdString(scene.blocks[brush].planes.front().material));
-        refresh();
-    }
-    void replace(std::string next, int row, int brush, bool geometry) {
+    void replace(std::string next, int row, QSet<int> selection, bool geometry) {
         auto parsed = entities::parse(next);
         auto blocks = brushes::parse(next);
         if (parsed.entities.size() != doc.entities.size())
@@ -472,9 +505,10 @@ class Editor : public QMainWindow {
         scene.updateMarkers(doc);
         stats();
         list->item(row)->setText(label(row));
-        choose(row, brush);
+        filter->clear();
+        inspect(std::move(selection));
     }
-    void commit(std::string next, int row, int brush, bool geometry) {
+    void commit(std::string next, int row, QSet<int> selection, bool geometry) {
         if (next == source)
             return;
         size_t begin = 0, end = 0, limit = std::min(source.size(), next.size());
@@ -486,10 +520,10 @@ class Editor : public QMainWindow {
                   source.substr(begin, source.size() - begin - end),
                   next.substr(begin, next.size() - begin - end),
                   row,
-                  scene.selection == row ? scene.brush : -1,
-                  brush,
+                  scene.selected,
+                  selection,
                   geometry};
-        replace(std::move(next), row, brush, geometry);
+        replace(std::move(next), row, std::move(selection), geometry);
         history.resize(cursor);
         history.push_back(std::move(edit));
         ++cursor;
@@ -502,19 +536,28 @@ class Editor : public QMainWindow {
         try {
             commit(entities::set_property(source, doc, row, key->text().toStdString(),
                                           value->text().toStdString()),
-                   row, scene.brush, false);
+                   row, scene.selected, false);
         } catch (const std::exception &e) {
             QMessageBox::warning(this, "Edit failed", e.what());
         }
     }
     void editBrush(Action action, Vec3 first = {}, Vec3 second = {}) {
-        if (action != Action::Box && !editable())
-            return;
+        std::vector<int> indices;
+        if (action != Action::Box) {
+            if (!scene.editableBrushes() ||
+                ((action == Action::Material || action == Action::Resize) && !editable()))
+                return;
+            for (int id : scene.selected)
+                indices.push_back(id - scene.entityCount);
+        }
         try {
             auto edit = geometry_edit::apply(
                 source, doc, scene.blocks,
-                {action, scene.brush, first, second, material->text().trimmed().toStdString()});
-            commit(std::move(edit.source), edit.owner, edit.selection, true);
+                {action, std::move(indices), first, second, material->text().trimmed().toStdString()});
+            QSet<int> selection;
+            for (int index : edit.selection)
+                selection.insert(scene.entityCount + index);
+            commit(std::move(edit.source), edit.owner, std::move(selection), true);
             if (action == Action::Box)
                 draw->setChecked(false);
         } catch (const std::exception &e) {
@@ -524,7 +567,7 @@ class Editor : public QMainWindow {
     void boundsDialog() {
         if (!editable())
             return;
-        auto b = brushes::bounds(scene.blocks.at(scene.brush));
+        auto b = brushes::bounds(scene.blocks.at(scene.brush()));
         if (!b.valid)
             return;
         QDialog dialog(this);
@@ -557,7 +600,8 @@ class Editor : public QMainWindow {
         auto &e = history.at(forward ? cursor : cursor - 1);
         auto next = source;
         next.replace(e.start, (forward ? e.before : e.after).size(), forward ? e.after : e.before);
-        replace(std::move(next), e.row, forward ? e.afterBrush : e.beforeBrush, e.geometry);
+        replace(std::move(next), e.row, forward ? e.afterSelection : e.beforeSelection,
+                e.geometry);
         if (forward)
             ++cursor;
         else
@@ -728,7 +772,8 @@ class Editor : public QMainWindow {
         addAction("Deselect", QKeySequence(Qt::Key_Escape), this, [this] {
             plan->cancel();
             draw->setChecked(false);
-            choose(-1, -1);
+            filter->clear();
+            inspect({});
         });
         plan->setObjectName("plan");
         plan->create = [this](Vec3 a, Vec3 b) { editBrush(Action::Box, a, b); };
@@ -833,23 +878,28 @@ class Editor : public QMainWindow {
             key->setText(table->item(row, 0)->text());
             value->setText(table->item(row, 1)->text());
         });
-        connect(list, &QListWidget::currentRowChanged, this, &Editor::inspect);
+        connect(list, &QListWidget::currentRowChanged, this, [this](int row) {
+            inspect(row < 0 ? QSet<int>{} : QSet<int>{row});
+        });
         connect(filter, &QLineEdit::textChanged, this, [this](const QString &term) {
             for (int i = 0; i < list->count(); ++i)
                 list->item(i)->setHidden(!list->item(i)->text().contains(term, Qt::CaseInsensitive));
             if (list->currentItem() && list->currentItem()->isHidden())
                 list->setCurrentRow(-1);
         });
-        plan->select = orbit->select = [this](int row) {
-            filter->clear();
-            int index = row >= scene.entityCount ? row - scene.entityCount : -1;
-            if (index >= int(scene.blocks.size()))
+        plan->select = orbit->select = [this](int id, bool toggle) {
+            if (id >= scene.entityCount + int(scene.blocks.size()) || (toggle && id < 0))
                 return;
-            int owner = index < 0 ? row : int(scene.blocks[index].entity_index);
-            choose(owner, index);
+            auto ids = toggle ? scene.selected : QSet<int>{};
+            if (id >= 0 && !ids.remove(id))
+                ids.insert(id);
+            filter->clear();
+            inspect(std::move(ids));
         };
-        if (gpu)
+        if (gpu) {
             gpu->select = plan->select;
+            gpu->highlighted = [this](int id) { return scene.highlighted(id); };
+        }
         statusBar()->showMessage("Open a CoD4 .map file with Ctrl+O");
         refresh();
     }

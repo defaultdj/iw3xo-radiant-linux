@@ -73,11 +73,9 @@ int main(int argc, char **argv) {
     auto plan = window->findChild<QWidget *>("plan");
     if (!plan)
         return 5;
-    auto drag = [&](QPointF start, QPointF end) {
-        QMouseEvent press(QEvent::MouseButtonPress, start, start, Qt::LeftButton, Qt::LeftButton,
-                          Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, end, end, Qt::LeftButton, Qt::NoButton,
-                            Qt::NoModifier);
+    auto drag = [&](QPointF start, QPointF end, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QMouseEvent press(QEvent::MouseButtonPress, start, start, Qt::LeftButton, Qt::LeftButton, mods);
+        QMouseEvent release(QEvent::MouseButtonRelease, end, end, Qt::LeftButton, Qt::NoButton, mods);
         app.sendEvent(plan, &press);
         app.sendEvent(plan, &release);
     };
@@ -89,6 +87,91 @@ int main(int argc, char **argv) {
     if (blocks.size() != n + 1)
         return 6;
     if (argc == 1) {
+        action("Draw box");
+        drag({350, 70}, {510, 160});
+        action("Save");
+        const auto pair = iw3xo::text::read_file(path);
+        auto enabled = [&](QString name) {
+            for (auto a : window->findChildren<QAction *>())
+                if (a->text() == name)
+                    return a->isEnabled();
+            throw std::runtime_error("Missing " + name.toStdString());
+        };
+        auto list = window->findChild<QListWidget *>();
+        const QPointF left(90, 100), right(350, 100);
+        drag(left, left);
+        if (!enabled("Clone") || list->currentRow() != 0)
+            return 12;
+        drag(right, {400, 100}, Qt::ShiftModifier);
+        if (!enabled("Clone") || !enabled("Delete") || enabled("Bounds") ||
+            enabled("Apply material") || list->currentRow() != -1)
+            return 13;
+        drag(left, left, Qt::ShiftModifier);
+        if (!enabled("Clone") || list->currentRow() != 0)
+            return 14;
+        drag(right, right, Qt::ShiftModifier);
+        if (enabled("Clone") || list->currentRow() != -1)
+            return 15;
+        drag(left, left);
+        drag(right, right, Qt::ShiftModifier);
+        drag(left, left);
+        if (!enabled("Bounds"))
+            return 16;
+        drag(right, right, Qt::ShiftModifier);
+        action("Deselect");
+        drag(left, left, Qt::ShiftModifier);
+        if (!enabled("Bounds"))
+            return 17;
+        action("Save");
+        if (iw3xo::text::read_file(path) != pair)
+            return 18;
+        drag(right, right, Qt::ShiftModifier);
+        drag(left, {155, 100});
+        auto snapshot = [&] {
+            action("Save");
+            return iw3xo::text::read_file(path);
+        };
+        const auto shiftedPair = snapshot();
+        auto initial = iw3xo::brushes::parse(pair);
+        auto group = iw3xo::brushes::parse(shiftedPair);
+        auto xmin = [](const auto &items, int i) {
+            return iw3xo::brushes::bounds(items.at(i)).minimum[0];
+        };
+        const auto dx = xmin(group, 2) - xmin(initial, 2);
+        if (dx <= 0 || xmin(group, 3) - xmin(initial, 3) != dx)
+            return 19;
+        action("Undo");
+        if (snapshot() != pair)
+            return 20;
+        action("Redo");
+        if (snapshot() != shiftedPair)
+            return 21;
+        action("Clone");
+        const auto cloned = snapshot();
+        auto copies = iw3xo::brushes::parse(cloned);
+        if (copies.size() != 6 || xmin(copies, 3) <= xmin(group, 2) ||
+            xmin(copies, 5) <= xmin(group, 3))
+            return 22;
+        action("Delete");
+        const auto deleted = snapshot();
+        auto remaining = iw3xo::brushes::parse(deleted);
+        if (remaining.size() != 4 || xmin(remaining, 2) != xmin(group, 2) ||
+            xmin(remaining, 3) != xmin(group, 3))
+            return 23;
+        action("Undo");
+        if (snapshot() != cloned || !enabled("Delete"))
+            return 24;
+        action("Redo");
+        if (snapshot() != deleted)
+            return 25;
+        action("Undo");
+        action("Undo");
+        if (snapshot() != shiftedPair)
+            return 26;
+        action("Undo");
+        if (snapshot() != pair)
+            return 27;
+        action("Undo");
         auto original = iw3xo::brushes::bounds(blocks.at(2));
         drag({90, 100}, {155, 100});
         action("Save");

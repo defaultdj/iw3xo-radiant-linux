@@ -42,8 +42,8 @@ struct Viewport::Storage {
     std::map<std::string, GLuint> colors;
     std::map<std::string, QVector2D> sizes;
     std::map<std::string, surfaces::Mesh> props;
-    std::map<const surfaces::Mesh *, std::vector<Placement>> objects;
-    std::map<const surfaces::Mesh *, std::vector<Batch>> batches;
+    std::vector<std::pair<const surfaces::Mesh *, std::vector<Placement>>> objects;
+    std::vector<std::vector<Batch>> batches;
     bool reported = false;
 };
 Viewport::Viewport() : data(std::make_unique<Storage>()) {
@@ -64,7 +64,7 @@ void Viewport::release() {
     if (!data || !context() || !data->vao)
         return;
     makeCurrent();
-    for (auto &[_, list] : data->batches)
+    for (auto &list : data->batches)
         for (auto &b : list)
             glDeleteBuffers(1, &b.buffer);
     for (auto &[_, id] : data->colors)
@@ -125,8 +125,10 @@ void Viewport::scene(const fs::path &root, const std::map<int, surfaces::Mesh> &
         data->props.clear();
         data->images = std::make_unique<Images>(root);
     }
+    // Preserve file order for depth ties even when Undo reallocates the meshes.
     for (auto &[id, mesh] : world)
-        data->objects[&mesh].push_back({{}, id, false});
+        data->objects.emplace_back(&mesh, std::vector<Placement>{{{}, id, false}});
+    std::map<const surfaces::Mesh *, size_t> groups;
     size_t props = 0, missing = 0;
     for (auto &d : draws) {
         if (d.nested && !prefabs)
@@ -153,7 +155,10 @@ void Viewport::scene(const fs::path &root, const std::map<int, surfaces::Mesh> &
         QMatrix4x4 m(a[0], a[3], a[6], o[0], a[1], a[4], a[7], o[1], a[2], a[5], a[8], o[2], 0, 0, 0,
                      1);
         m.scale(t.scale);
-        data->objects[mesh].push_back({m, d.owner, !d.geometry});
+        auto [it, added] = groups.emplace(mesh, data->objects.size());
+        if (added)
+            data->objects.emplace_back(mesh, std::vector<Placement>{});
+        data->objects[it->second].second.push_back({m, d.owner, !d.geometry});
     }
     if (reset) {
         QVector3D lo(1e20, 1e20, 1e20), hi = -lo;
@@ -200,15 +205,19 @@ void Viewport::paintGL() {
     glBindVertexArray(data->vao);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_DITHER);
+    // Clones can share planes with their originals. Give selected faces the
+    // same small depth bias in both the picking and the visible pass.
+    glPolygonOffset(0.f, -4.f);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glEnableVertexAttribArray(2);
     if (dirty) {
-        for (auto &[_, batches] : data->batches)
+        for (auto &batches : data->batches)
             for (auto &b : batches)
                 glDeleteBuffers(1, &b.buffer);
         data->batches.clear();
-        for (auto &[mesh, instances] : data->objects)
+        for (auto &[mesh, instances] : data->objects) {
+            auto &batches = data->batches.emplace_back();
             for (auto &[material, verts] : *mesh) {
                 if (verts.empty() || hidden(material))
                     continue;
@@ -217,8 +226,9 @@ void Viewport::paintGL() {
                 glBindBuffer(GL_ARRAY_BUFFER, vbo);
                 glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(surfaces::Vertex), verts.data(),
                              GL_STATIC_DRAW);
-                data->batches[mesh].push_back({vbo, int(verts.size()), material});
+                batches.push_back({vbo, int(verts.size()), material});
             }
+        }
         dirty = false;
     }
     QMatrix4x4 vp;
@@ -238,8 +248,9 @@ void Viewport::paintGL() {
         else
             glClearColor(.13, .175, .22, 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        for (auto &[mesh, batches] : data->batches) {
-            auto &instances = data->objects.at(mesh);
+        for (size_t i = 0; i < data->batches.size(); ++i) {
+            auto &batches = data->batches[i];
+            auto &instances = data->objects[i].second;
             if (!models && instances.front().prop)
                 continue;
             for (auto &batch : batches) {
@@ -283,9 +294,14 @@ void Viewport::paintGL() {
                                       reinterpret_cast<void *>(offsetof(surfaces::Vertex, texels)));
                 for (auto &obj : instances) {
                     shader.setUniformValue("model", obj.model);
-                    shader.setUniformValue("selected", int(obj.owner == selection && selection > 0));
+                    const bool active = highlighted && highlighted(obj.owner);
+                    shader.setUniformValue("selected", int(active));
                     shader.setUniformValue("id", picking ? obj.owner + 1 : 0);
+                    if (active)
+                        glEnable(GL_POLYGON_OFFSET_FILL);
                     glDrawArrays(GL_TRIANGLES, 0, batch.size);
+                    if (active)
+                        glDisable(GL_POLYGON_OFFSET_FILL);
                 }
             }
         }
@@ -296,8 +312,8 @@ void Viewport::paintGL() {
         int x = pick.x() * devicePixelRatioF(), y = (height() - pick.y() - 1) * devicePixelRatioF();
         glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
         int id = pixel[0] + 256 * pixel[1] + 65536 * pixel[2];
-        if (id && select)
-            select(id - 1);
+        if (select)
+            select(id - 1, togglePick);
         pick = {-1, -1};
     }
     draw(false);
@@ -319,6 +335,7 @@ void Viewport::mousePressEvent(QMouseEvent *e) {
     setFocus();
     last = e->pos();
     if (e->button() == Qt::LeftButton) {
+        togglePick = e->modifiers().testFlag(Qt::ShiftModifier);
         pick = last;
         update();
     }

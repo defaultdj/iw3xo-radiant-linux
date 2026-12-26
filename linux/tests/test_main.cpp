@@ -1314,23 +1314,23 @@ void test_geometry_edit() {
         CHECK(result.source.ends_with(tail));
         CHECK(result.owner == 0);
         source = result.source;
-        return result.selection;
+        return result.selection.empty() ? -1 : result.selection.front();
     };
-    CHECK(edit({Action::Box, -1, {-32, 0, -4}, {16, 128, 4}, "wall"}) == 0);
+    CHECK(edit({Action::Box, {}, {-32, 0, -4}, {16, 128, 4}, "wall"}) == 0);
     CHECK(brushes::validate(brushes::parse(source)).empty());
     const auto first = source.find(" ( ");
     source.insert(first, "layer \"Test\"\r\n  // original\r\n");
     auto original = source;
-    edit({Action::Move, 0, {0.5F, -16, 8}, {}, {}});
+    edit({Action::Move, {0}, {0.5F, -16, 8}, {}, {}});
     auto b = brushes::parse(source).at(0);
     CHECK(b.layer == "Test");
     CHECK(source.find("// original\r\n") != std::string::npos);
     CHECK((brushes::bounds(b).minimum == math::Vec3{-31.5F, -16, 4}));
-    edit({Action::Move, 0, {-0.5F, 16, -8}, {}, {}});
+    edit({Action::Move, {0}, {-0.5F, 16, -8}, {}, {}});
     CHECK(source == original);
-    CHECK(edit({Action::Clone, 0, {8, 8, 0}, {}, {}}) == 1);
-    edit({Action::Resize, 1, {-40, -10, 0}, {10, 20, 32}, {}});
-    edit({Action::Material, 1, {}, {}, "me_brick_01"});
+    CHECK(edit({Action::Clone, {0}, {8, 8, 0}, {}, {}}) == 1);
+    edit({Action::Resize, {1}, {-40, -10, 0}, {10, 20, 32}, {}});
+    edit({Action::Material, {1}, {}, {}, "me_brick_01"});
     auto blocks = brushes::parse(source);
     CHECK(blocks.size() == 2);
     CHECK((brushes::bounds(blocks[1]).maximum == math::Vec3{10, 20, 32}));
@@ -1339,11 +1339,23 @@ void test_geometry_edit() {
         CHECK(p.material == "me_brick_01");
         CHECK(p.arguments == "128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0");
     }
-    CHECK(edit({Action::Remove, 1, {}, {}, {}}) == -1);
+    auto cloned = geometry_edit::apply(source, entities::parse(source), blocks,
+                                       {Action::Clone, {1, 0}, {8, 0, 0}, {}, {}});
+    CHECK((cloned.selection == std::vector<int>{1, 3}));
+    CHECK(cloned.source.ends_with(tail));
+    auto mixed = blocks;
+    mixed[1].kind = "mesh";
+    bool mixedRejected = false;
+    try {
+        geometry_edit::apply(source, entities::parse(source), mixed,
+                             {Action::Remove, {0, 1}, {}, {}, {}});
+    } catch (const std::invalid_argument&) { mixedRejected = true; }
+    CHECK(mixedRejected);
+    CHECK(edit({Action::Remove, {1}, {}, {}, {}}) == -1);
     CHECK(brushes::parse(source).size() == 1);
     bool rejected = false;
     try {
-        edit({Action::Material, 0, {}, {}, "bad\n}"});
+        edit({Action::Material, {0}, {}, {}, "bad\n}"});
     } catch (const std::invalid_argument&) { rejected = true; }
     CHECK(rejected);
 }

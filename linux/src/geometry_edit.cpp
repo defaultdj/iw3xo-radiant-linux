@@ -49,9 +49,9 @@ std::string box(Vec3 lo, Vec3 hi, const std::string &name, const std::string &nl
 } // namespace
 
 Result apply(const std::string &source, const entities::Document &doc,
-             const std::vector<brushes::Brush> &blocks, const Change &change) {
+             const std::vector<brushes::Brush> &blocks, Change change) {
     const std::string nl = source.find("\r\n") == std::string::npos ? "\n" : "\r\n";
-    Result r{source, -1, -1};
+    Result r{{}, -1, {}};
     auto validate = [&](const std::string &block) {
         auto edited = brushes::parse("{" + nl + block + nl + "}");
         if (edited.size() != 1 || !brushes::bounds(edited.front()).valid)
@@ -66,23 +66,38 @@ Result apply(const std::string &source, const entities::Document &doc,
         if (r.owner < 0)
             throw std::invalid_argument("Map needs a worldspawn");
         const auto end = doc.entities[r.owner].source_end - 1;
-        r.selection = int(std::count_if(blocks.begin(), blocks.end(),
-                                        [&](auto &b) { return b.source_end <= end; }));
+        r.selection = {int(std::count_if(blocks.begin(), blocks.end(),
+                                        [&](auto &b) { return b.source_end <= end; }))};
         auto raw = box(change.first, change.second, change.material, nl);
         validate(raw);
+        r.source = source;
         r.source.insert(end, nl + raw + nl);
-    } else {
-        const auto &b = blocks.at(change.brush);
+        return r;
+    }
+    auto &indices = change.indices;
+    if (indices.empty() || (indices.size() > 1 && change.action != Action::Move &&
+                            change.action != Action::Clone && change.action != Action::Remove))
+        throw std::invalid_argument("Unsupported brush selection");
+    std::sort(indices.begin(), indices.end());
+    if (std::adjacent_find(indices.begin(), indices.end()) != indices.end())
+        throw std::invalid_argument("Duplicate brush index");
+
+    // Walk the original spans once. A failed validation discards the entire result.
+    r.source.reserve(source.size());
+    size_t cursor = 0;
+    for (int index : indices) {
+        const auto &b = blocks.at(index);
         if (b.kind != "legacy")
-            throw std::invalid_argument("Select a planar iwmap brush");
-        r.owner = int(b.entity_index);
-        r.selection = change.brush;
+            throw std::invalid_argument("Select planar iwmap brushes");
+        if (r.owner < 0)
+            r.owner = int(b.entity_index);
+        const bool clone = change.action == Action::Clone;
+        const auto end = clone ? b.source_end : b.source_begin;
+        r.source.append(source, cursor, end - cursor);
+        cursor = b.source_end;
+        if (change.action == Action::Remove)
+            continue;
         const size_t length = b.source_end - b.source_begin;
-        if (change.action == Action::Remove) {
-            r.source.erase(b.source_begin, length);
-            r.selection = -1;
-            return r;
-        }
         if (change.action == Action::Material)
             check_material(change.material);
         Vec3 scale{1, 1, 1}, offset = change.first;
@@ -116,12 +131,12 @@ Result apply(const std::string &source, const entities::Document &doc,
                 }
         }
         validate(raw);
-        if (change.action == Action::Clone) {
-            r.source.insert(b.source_end, nl + raw);
-            ++r.selection;
-        } else
-            r.source.replace(b.source_begin, length, raw);
+        if (clone)
+            r.source += nl;
+        r.source += raw;
+        r.selection.push_back(clone ? index + 1 + int(r.selection.size()) : index);
     }
+    r.source.append(source, cursor);
     return r;
 }
 } // namespace iw3xo::geometry_edit
