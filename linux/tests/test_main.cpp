@@ -9,7 +9,9 @@
 #include "iw3xo/text.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -851,6 +853,69 @@ void test_bsp_real_fixtures() {
     check_obj(iw3xo::bsp::export_obj(traverses), 287, 164);
 }
 
+void test_bsp_export_paths() {
+    const std::string source =
+        iw3xo::text::read_file("linux/tests/fixtures/bsp/test.d3dbsp");
+    const auto reference = iw3xo::bsp::parse(source, "reference.d3dbsp");
+    CHECK(!reference.simple_vertices.empty());
+    CHECK(!reference.layered_vertices.empty());
+
+    // The repository fixtures store byte-identical layered and unlayered lumps,
+    // so exporting either pair yields the same OBJ and a path mix-up stays
+    // invisible. Shift every unlayered vertex along X to tell them apart.
+    const auto* chunk =
+        iw3xo::bsp::find_chunk(reference, iw3xo::bsp::Lump::unlayered_draw_vertices);
+    CHECK(chunk != nullptr);
+    if (chunk == nullptr) {
+        return;
+    }
+    constexpr std::size_t vertex_size = 68;
+    CHECK(chunk->length == reference.simple_vertices.size() * vertex_size);
+    std::string shifted_source = source;
+    for (std::size_t offset = 0; offset + sizeof(float) <= chunk->length;
+         offset += vertex_size) {
+        float value = 0.0F;
+        std::memcpy(&value, shifted_source.data() + chunk->offset + offset, sizeof(float));
+        value += 1000.0F;
+        std::memcpy(shifted_source.data() + chunk->offset + offset, &value, sizeof(float));
+    }
+
+    const auto shifted = iw3xo::bsp::parse(shifted_source, "shifted.d3dbsp");
+    CHECK(shifted.simple_vertices.size() == reference.simple_vertices.size());
+    CHECK(shifted.layered_vertices.size() == reference.layered_vertices.size());
+    CHECK(std::abs((shifted.simple_vertices.front().position[0] -
+                    reference.simple_vertices.front().position[0]) -
+                   1000.0F) < 0.01F);
+    CHECK(shifted.layered_vertices.front().position[0] ==
+          reference.layered_vertices.front().position[0]);
+
+    // The default export reads the unlayered pair, --layered reads its own pair.
+    const std::string simple = iw3xo::bsp::export_obj(shifted, true);
+    const std::string layered = iw3xo::bsp::export_obj(shifted, false);
+    CHECK(simple != layered);
+    CHECK(simple != iw3xo::bsp::export_obj(reference, true));
+    CHECK(layered == iw3xo::bsp::export_obj(reference, false));
+
+    const auto first_vertex = [](const std::string& obj) {
+        const std::size_t start = obj.find("\nv ") + 2;
+        return obj.substr(start, obj.find('\n', start) - start);
+    };
+    const auto first_position = [&](const std::string& obj) {
+        std::istringstream fields(first_vertex(obj).substr(1));
+        float x = 0.0F;
+        float y = 0.0F;
+        float z = 0.0F;
+        fields >> x >> y >> z;
+        return std::array<float, 3>{x, y, z};
+    };
+    const auto simple_position = first_position(simple);
+    const auto reference_position = first_position(iw3xo::bsp::export_obj(reference, true));
+    CHECK(std::abs((simple_position[0] - reference_position[0]) - 1000.0F) < 0.01F);
+    CHECK(simple_position[1] == reference_position[1]);
+    CHECK(simple_position[2] == reference_position[2]);
+    CHECK(first_vertex(layered) == first_vertex(iw3xo::bsp::export_obj(reference, false)));
+}
+
 void expect_bsp_error(const std::string& source, const std::string& message) {
     bool failed = false;
     try {
@@ -1051,6 +1116,7 @@ int main() {
         {"repository IWI", test_repository_iwi},
         {"repository BSP", test_bsp_real_fixtures},
         {"BSP errors", test_bsp_errors},
+        {"BSP export paths", test_bsp_export_paths},
     };
 
     int failed = 0;
