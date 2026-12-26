@@ -224,6 +224,69 @@ void test_brushes() {
         invalid_plane = true;
     }
     CHECK(invalid_plane);
+
+    const std::string box_source = R"(iwmap 4
+{
+"classname" "worldspawn"
+{
+(1 0 0)(1 0 1)(1 1 0) mat
+(0 0 0)(0 1 0)(0 0 1) mat
+(0 1 0)(1 1 0)(0 1 1) mat
+(0 0 0)(0 0 1)(1 0 0) mat
+(0 0 1)(0 1 1)(1 0 1) mat
+(0 0 0)(1 0 0)(0 1 0) mat
+}
+}
+)";
+    const auto cube = iw3xo::brushes::parse(box_source, "cube.map");
+    CHECK(cube.size() == 1);
+    CHECK(iw3xo::brushes::validate(cube).empty());
+    const auto cube_bounds = iw3xo::brushes::bounds(cube[0]);
+    CHECK(cube_bounds.valid);
+    CHECK((cube_bounds.minimum == iw3xo::math::Vec3{0.0F, 0.0F, 0.0F}));
+    CHECK((cube_bounds.maximum == iw3xo::math::Vec3{1.0F, 1.0F, 1.0F}));
+
+    // Plane points are not necessarily vertices: the real brush has points
+    // outside its actual polyhedron. Validation and bounds must use the
+    // intersection of its half-spaces instead of averaging those points.
+    CHECK(iw3xo::brushes::validate(brush_list).empty());
+    const auto repository_bounds = iw3xo::brushes::bounds(box);
+    CHECK(repository_bounds.valid);
+    CHECK(std::abs(repository_bounds.minimum[0] - 988.0F) < 0.01F);
+    CHECK(std::abs(repository_bounds.minimum[1] - 993.0F) < 0.01F);
+    CHECK(std::abs(repository_bounds.minimum[2] - 960.0F) < 0.01F);
+    CHECK(std::abs(repository_bounds.maximum[0] - 996.0F) < 0.01F);
+    CHECK(std::abs(repository_bounds.maximum[1] - 1023.0F) < 0.01F);
+    CHECK(std::abs(repository_bounds.maximum[2] - 1024.0F) < 0.01F);
+
+    CHECK(!iw3xo::brushes::validate(compact_brushes).empty());
+
+    auto degenerate = cube[0];
+    degenerate.planes[0].points[1] = degenerate.planes[0].points[0];
+    const auto degenerate_issues =
+        iw3xo::brushes::validate(std::vector<iw3xo::brushes::Brush>{degenerate});
+    CHECK(std::any_of(degenerate_issues.begin(), degenerate_issues.end(),
+                      [](const auto& issue) {
+                          return issue.message.find("degenerate") != std::string::npos;
+                      }));
+    CHECK(!iw3xo::brushes::bounds(degenerate).valid);
+
+    auto inverted = cube[0];
+    for (auto& plane : inverted.planes) {
+        std::swap(plane.points[1], plane.points[2]);
+    }
+    CHECK(!iw3xo::brushes::validate(std::vector<iw3xo::brushes::Brush>{inverted})
+               .empty());
+
+    auto open = cube[0];
+    open.planes.pop_back();
+    const auto open_issues =
+        iw3xo::brushes::validate(std::vector<iw3xo::brushes::Brush>{open});
+    CHECK(std::any_of(open_issues.begin(), open_issues.end(),
+                      [](const auto& issue) {
+                          return issue.message.find("bounded") != std::string::npos;
+                      }));
+    CHECK(!iw3xo::brushes::bounds(open).valid);
 }
 
 void test_script_models() {

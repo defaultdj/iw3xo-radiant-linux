@@ -2,10 +2,12 @@
 
 #include "iw3xo/text.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <sstream>
 #include <string_view>
 
@@ -265,6 +267,291 @@ Brush parse_brush_block(const std::vector<text::Token>& tokens, std::size_t& ind
     return brush;
 }
 
+using DVec3 = std::array<double, 3>;
+using DMat3 = std::array<std::array<double, 3>, 3>;
+
+struct PlaneGeometry {
+    DVec3 normal{};
+    double distance = 0.0;
+};
+
+struct ClosedGeometry {
+    bool bounded = false;
+    bool has_vertices = false;
+    bool full_dimensional = false;
+    Bounds bounds;
+};
+
+DVec3 to_double(const math::Vec3& value) {
+    return DVec3{value[0], value[1], value[2]};
+}
+
+DVec3 subtract(const DVec3& left, const DVec3& right) {
+    return DVec3{left[0] - right[0], left[1] - right[1], left[2] - right[2]};
+}
+
+DVec3 cross_product(const DVec3& left, const DVec3& right) {
+    return DVec3{left[1] * right[2] - left[2] * right[1],
+                 left[2] * right[0] - left[0] * right[2],
+                 left[0] * right[1] - left[1] * right[0]};
+}
+
+double dot_product(const DVec3& left, const DVec3& right) {
+    return left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
+}
+
+double length_of(const DVec3& value) {
+    return std::sqrt(dot_product(value, value));
+}
+
+bool finite_vector(const DVec3& value) {
+    return std::isfinite(value[0]) && std::isfinite(value[1]) &&
+           std::isfinite(value[2]);
+}
+
+double determinant(const DMat3& matrix) {
+    return matrix[0][0] *
+               (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1]) -
+           matrix[0][1] *
+               (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0]) +
+           matrix[0][2] *
+               (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0]);
+}
+
+bool make_plane_geometry(const Plane& plane, PlaneGeometry& result) {
+    const DVec3 p0 = to_double(plane.points[0]);
+    const DVec3 p1 = to_double(plane.points[1]);
+    const DVec3 p2 = to_double(plane.points[2]);
+    if (!finite_vector(p0) || !finite_vector(p1) || !finite_vector(p2)) {
+        return false;
+    }
+
+    const DVec3 first = subtract(p1, p0);
+    const DVec3 second = subtract(p2, p0);
+    const DVec3 normal = cross_product(second, first);
+    const double normal_length = length_of(normal);
+    const double scale = length_of(first) * length_of(second);
+    if (!std::isfinite(normal_length) || !std::isfinite(scale) ||
+        !(scale > 0.0) || normal_length <= 1.0e-12 * scale) {
+        return false;
+    }
+
+    result.normal = DVec3{normal[0] / normal_length, normal[1] / normal_length,
+                          normal[2] / normal_length};
+    result.distance = dot_product(result.normal, p0);
+    return finite_vector(result.normal) && std::isfinite(result.distance);
+}
+
+bool intersect_planes(const PlaneGeometry& first, const PlaneGeometry& second,
+                      const PlaneGeometry& third, DVec3& point) {
+    const std::array<DVec3, 3> normals{first.normal, second.normal, third.normal};
+    const DVec3 distances{first.distance, second.distance, third.distance};
+    DMat3 matrix{};
+    for (std::size_t row = 0; row < 3; ++row) {
+        for (std::size_t column = 0; column < 3; ++column) {
+            matrix[row][column] = normals[row][column];
+        }
+    }
+
+    const double det = determinant(matrix);
+    if (!std::isfinite(det) || std::abs(det) <= 1.0e-12) {
+        return false;
+    }
+    for (std::size_t column = 0; column < 3; ++column) {
+        DMat3 replaced = matrix;
+        for (std::size_t row = 0; row < 3; ++row) {
+            replaced[row][column] = distances[row];
+        }
+        point[column] = determinant(replaced) / det;
+    }
+    return finite_vector(point);
+}
+
+bool inside_all_planes(const DVec3& point,
+                       const std::vector<PlaneGeometry>& planes) {
+    for (const auto& plane : planes) {
+        const double value = dot_product(plane.normal, point);
+        if (!std::isfinite(value)) {
+            return false;
+        }
+        const double scale =
+            std::max(1.0, std::max(std::abs(value), std::abs(plane.distance)));
+        const double tolerance = 1.0e-5 + 1.0e-10 * scale;
+        if (value > plane.distance + tolerance) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A nonempty intersection of half-spaces is bounded exactly when its
+// recession cone contains only zero. In 3D, if the normals span R^3, every
+// nonzero extreme ray has two independent active constraints, so it is enough
+// to test the directions given by pairs of normal cross products.
+bool bounded_normals(const std::vector<PlaneGeometry>& planes) {
+    bool full_rank = false;
+    for (std::size_t first = 0; first < planes.size() && !full_rank; ++first) {
+        for (std::size_t second = first + 1;
+             second < planes.size() && !full_rank; ++second) {
+            for (std::size_t third = second + 1; third < planes.size(); ++third) {
+                const DMat3 matrix{{planes[first].normal, planes[second].normal,
+                                    planes[third].normal}};
+                if (std::abs(determinant(matrix)) > 1.0e-10) {
+                    full_rank = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!full_rank) {
+        return false;
+    }
+
+    for (std::size_t first = 0; first < planes.size(); ++first) {
+        for (std::size_t second = first + 1; second < planes.size(); ++second) {
+            DVec3 direction = cross_product(planes[first].normal, planes[second].normal);
+            const double direction_length = length_of(direction);
+            if (!std::isfinite(direction_length) || direction_length <= 1.0e-10) {
+                continue;
+            }
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                direction[axis] /= direction_length;
+            }
+            for (int sign = -1; sign <= 1; sign += 2) {
+                DVec3 candidate{};
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    candidate[axis] = static_cast<double>(sign) * direction[axis];
+                }
+                bool recession = true;
+                for (const auto& plane : planes) {
+                    if (dot_product(plane.normal, candidate) > 1.0e-9) {
+                        recession = false;
+                        break;
+                    }
+                }
+                if (recession) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool full_dimensional_vertices(const std::vector<DVec3>& vertices) {
+    if (vertices.size() < 4) {
+        return false;
+    }
+
+    const DVec3& origin = vertices.front();
+    DVec3 first{};
+    double first_length_squared = 0.0;
+    double largest_difference_squared = 0.0;
+    for (std::size_t index = 1; index < vertices.size(); ++index) {
+        const DVec3 difference = subtract(vertices[index], origin);
+        const double length_squared = dot_product(difference, difference);
+        if (!std::isfinite(length_squared)) {
+            return false;
+        }
+        largest_difference_squared =
+            std::max(largest_difference_squared, length_squared);
+        if (length_squared > first_length_squared) {
+            first = difference;
+            first_length_squared = length_squared;
+        }
+    }
+    if (!(first_length_squared > 0.0)) {
+        return false;
+    }
+
+    DVec3 normal{};
+    double normal_length_squared = 0.0;
+    for (std::size_t index = 1; index < vertices.size(); ++index) {
+        const DVec3 difference = subtract(vertices[index], origin);
+        const DVec3 candidate = cross_product(first, difference);
+        const double length_squared = dot_product(candidate, candidate);
+        if (length_squared > normal_length_squared) {
+            normal = candidate;
+            normal_length_squared = length_squared;
+        }
+    }
+    const double plane_tolerance =
+        1.0e-24 * first_length_squared * largest_difference_squared;
+    if (!(normal_length_squared > plane_tolerance) ||
+        !std::isfinite(normal_length_squared)) {
+        return false;
+    }
+
+    double largest_projection = 0.0;
+    for (std::size_t index = 1; index < vertices.size(); ++index) {
+        const DVec3 difference = subtract(vertices[index], origin);
+        largest_projection =
+            std::max(largest_projection, std::abs(dot_product(normal, difference)));
+    }
+    const double volume_tolerance =
+        1.0e-12 * std::sqrt(normal_length_squared * largest_difference_squared);
+    return largest_projection > volume_tolerance;
+}
+
+bool set_bounds(const std::vector<DVec3>& vertices, Bounds& result) {
+    DVec3 minimum = vertices.front();
+    DVec3 maximum = vertices.front();
+    for (const auto& vertex : vertices) {
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            minimum[axis] = std::min(minimum[axis], vertex[axis]);
+            maximum[axis] = std::max(maximum[axis], vertex[axis]);
+        }
+    }
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        if (std::abs(minimum[axis]) > std::numeric_limits<float>::max() ||
+            std::abs(maximum[axis]) > std::numeric_limits<float>::max()) {
+            return false;
+        }
+        result.minimum[axis] = static_cast<float>(minimum[axis]);
+        result.maximum[axis] = static_cast<float>(maximum[axis]);
+    }
+    result.valid = true;
+    return true;
+}
+
+ClosedGeometry analyse_closed(const std::vector<PlaneGeometry>& planes) {
+    ClosedGeometry result;
+    if (!bounded_normals(planes)) {
+        return result;
+    }
+    result.bounded = true;
+
+    std::vector<DVec3> vertices;
+    for (std::size_t first = 0; first < planes.size(); ++first) {
+        for (std::size_t second = first + 1; second < planes.size(); ++second) {
+            for (std::size_t third = second + 1; third < planes.size(); ++third) {
+                DVec3 candidate{};
+                if (!intersect_planes(planes[first], planes[second], planes[third],
+                                      candidate) ||
+                    !inside_all_planes(candidate, planes)) {
+                    continue;
+                }
+                vertices.push_back(candidate);
+            }
+        }
+    }
+
+    result.has_vertices = !vertices.empty();
+    if (!result.has_vertices) {
+        return result;
+    }
+    result.full_dimensional = full_dimensional_vertices(vertices);
+    if (result.full_dimensional) {
+        static_cast<void>(set_bounds(vertices, result.bounds));
+    }
+    return result;
+}
+
+std::string brush_label(const Brush& brush) {
+    return "brush '" + std::to_string(brush.entity_index + 1) + ":" +
+           std::to_string(brush.index + 1) + "'";
+}
+
 } // namespace
 
 math::Vec3 Plane::normal() const {
@@ -291,6 +578,76 @@ float Plane::distance() const {
         return 0.0F;
     }
     return math::dot(normal, points[0]);
+}
+
+Bounds bounds(const Brush& brush) {
+    if (brush.kind == "patchDef2" || brush.kind == "terrainDef" ||
+        brush.planes.size() < 4) {
+        return Bounds{};
+    }
+
+    std::vector<PlaneGeometry> planes;
+    planes.reserve(brush.planes.size());
+    for (const auto& plane : brush.planes) {
+        PlaneGeometry geometry;
+        if (!make_plane_geometry(plane, geometry)) {
+            return Bounds{};
+        }
+        planes.push_back(geometry);
+    }
+
+    const ClosedGeometry geometry = analyse_closed(planes);
+    return geometry.full_dimensional ? geometry.bounds : Bounds{};
+}
+
+std::vector<Diagnostic> validate(const std::vector<Brush>& brushes) {
+    std::vector<Diagnostic> result;
+    const auto add = [&](std::size_t line, std::size_t column,
+                         const std::string& message) {
+        result.push_back(Diagnostic{line, column, message});
+    };
+
+    for (const Brush& brush : brushes) {
+        // patchDef2 and terrainDef use nested data layouts rather than the
+        // plane list parsed for legacy and brushDef2 brushes.
+        if (brush.kind == "patchDef2" || brush.kind == "terrainDef") {
+            continue;
+        }
+
+        const std::string label = brush_label(brush);
+        if (brush.planes.size() < 4) {
+            add(brush.line, brush.column, label + " has fewer than four planes");
+        }
+
+        std::vector<PlaneGeometry> planes;
+        planes.reserve(brush.planes.size());
+        bool planes_valid = true;
+        for (const auto& plane : brush.planes) {
+            PlaneGeometry geometry;
+            if (!make_plane_geometry(plane, geometry)) {
+                add(plane.line, 1,
+                    label + " has a degenerate or non-finite plane");
+                planes_valid = false;
+                continue;
+            }
+            planes.push_back(geometry);
+        }
+        if (!planes_valid || brush.planes.size() < 4) {
+            continue;
+        }
+
+        const ClosedGeometry geometry = analyse_closed(planes);
+        if (!geometry.bounded) {
+            add(brush.line, brush.column,
+                label + " planes do not form a bounded volume; check plane winding");
+        } else if (!geometry.has_vertices) {
+            add(brush.line, brush.column,
+                label + " has no enclosed interior; check plane winding");
+        } else if (!geometry.full_dimensional) {
+            add(brush.line, brush.column, label + " has zero volume");
+        }
+    }
+    return result;
 }
 
 std::vector<Brush> parse(const std::string& source, const std::string& source_name) {

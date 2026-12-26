@@ -12,6 +12,8 @@
   - поиск `script_model`/`dyn_model`, origin и angles;
   - нативный parser legacy/`brushDef2` brush’ов: planes, material, contents, layer;
   - normal и distance для каждой plane для future geometry/renderer backends;
+  - `bounds()` и `validate()` для закрытого выпуклого объёма: проверка вырожденных,
+    открытых, инвертированных и пустых brush’ов, а также расчёт bounds по вершинам;
   - атомарная запись через временный файл, `fsync` и `rename`.
 - **Текстовый формат `iwfx`**:
   - lexer с номерами строк/колонок и обработкой комментариев;
@@ -23,7 +25,9 @@
 
 ### Конвенция нормалей плоскостей
 
-`Plane::normal()` считает `(p2 - p0) × (p1 - p0)` — ровно как `PlaneFromPoints()` из `common/mathlib.c` (id Software) и как спецификация `.map`. Нормаль смотрит **наружу** от объёма браша, внутренняя полуплоскость — `dot(normal, x) <= distance`. Для закрытого выпуклого браша точка пересечения любых трёх плоскостей лежит позади всех плоскостей; это проверяется тестом на реальном ассете `dynamic_collision_bmodels.map`. Обратный порядок сомножителей даёт инвертированные (внутренние) нормали и перевёрнутый winding — так было в первой версии порта.
+`Plane::normal()` считает `(p2 - p0) × (p1 - p0)` — ровно как `PlaneFromPoints()` из `common/mathlib.c` (id Software) и как спецификация `.map`. Нормаль смотрит **наружу** от объёма браша, внутренняя полуплоскость — `dot(normal, x) <= distance`. Обратный порядок сомножителей даёт инвертированные (внутренние) нормали и перевёрнутый winding — так было в первой версии порта.
+
+Для закрытого выпуклого браша `bounds()` и `validate()` пересекают тройки непараллельных плоскостей и оставляют только точки, удовлетворяющие всем остальным полуплоскостям. Таким образом точки, использованные для задания бесконечной плоскости, не путаются с реальными вершинами браша. Проверяются ограниченность объёма, наличие внутренней области и отсутствие нулевого объёма; тесты используют как простой cube, так и реальный ассет `dynamic_collision_bmodels.map`. Для `patchDef2`/`terrainDef` геометрическая проверка пока пропускается, поскольку их вложенный формат не преобразован в список planes.
 
 ## Сборка
 
@@ -76,7 +80,7 @@ build/linux/iw3xo-radiant run --cwd /path/to/work -- /path/to/compiler arg1 arg2
 | Возможность оригинального Radiant |Linux core| Комментарий |
 |---|---|---|
 | Entity properties и script models | Да | Нативный parser/editor |
-| Brush/plane inspection и geometry | Да | Legacy и brushDef2, normal/distance |
+| Brush/plane inspection и geometry | Да | Legacy и brushDef2, normal/distance, closed-volume validation и bounds |
 | `iwfx` text parsing и normalization | Да | Не conversion в игровой binary format |
 | External process execution | Да | Нативные программы; `.bat` не исполняются directly |
 | TGA и math primitives | Да | Библиотека core |

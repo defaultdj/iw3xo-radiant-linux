@@ -36,6 +36,27 @@ struct Brush {
     std::size_t column = 1;
 };
 
+// Bounds of the closed convex brush, calculated from intersections of its
+// planes. Plane definition points are not necessarily brush vertices.
+// valid is false for open, degenerate, empty, or nested-layout brushes.
+struct Bounds {
+    math::Vec3 minimum{};
+    math::Vec3 maximum{};
+    bool valid = false;
+};
+
+struct Diagnostic {
+    std::size_t line = 1;
+    std::size_t column = 1;
+    std::string message;
+};
+
+// Geometry checks use the outward half-space convention documented on Plane.
+// patchDef2 and terrainDef are skipped because their nested layouts do not
+// currently produce a plane list.
+[[nodiscard]] Bounds bounds(const Brush& brush);
+[[nodiscard]] std::vector<Diagnostic> validate(const std::vector<Brush>& brushes);
+
 // Parses brush blocks without changing the source. Entity and brush indexes
 // are zero-based in the API and are made 1-based by the CLI.
 [[nodiscard]] std::vector<Brush> parse(const std::string& source,

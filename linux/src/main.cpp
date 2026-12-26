@@ -169,7 +169,39 @@ int entities_command(int argc, char** argv) {
                 std::cerr << path << ": unsupported iwmap version " << document.version << '\n';
                 return 1;
             }
-            std::cout << path << ": OK (" << document.entities.size() << " entities)\n";
+
+            bool valid = true;
+            const auto brush_list = iw3xo::brushes::parse(source, path);
+            const auto issues = iw3xo::brushes::validate(brush_list);
+            for (const auto& issue : issues) {
+                std::cerr << path << ':' << issue.line << ':' << issue.column
+                          << ": error: " << issue.message << '\n';
+            }
+            if (!issues.empty()) {
+                valid = false;
+            }
+
+            std::vector<std::size_t> brush_counts(document.entities.size(), 0);
+            for (const auto& brush : brush_list) {
+                if (brush.entity_index >= brush_counts.size()) {
+                    std::cerr << path << ": error: brush references an invalid entity\n";
+                    valid = false;
+                } else {
+                    ++brush_counts[brush.entity_index];
+                }
+            }
+            for (std::size_t index = 0; index < document.entities.size(); ++index) {
+                if (brush_counts[index] != document.entities[index].brush_count) {
+                    std::cerr << path << ": error: entity " << (index + 1)
+                              << " brush count mismatch\n";
+                    valid = false;
+                }
+            }
+            if (!valid) {
+                return 1;
+            }
+            std::cout << path << ": OK (" << document.entities.size() << " entities, "
+                      << brush_list.size() << " brushes)\n";
             return 0;
         }
         if (command == "models") {
