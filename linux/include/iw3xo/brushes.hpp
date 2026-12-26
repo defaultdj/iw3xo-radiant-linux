@@ -15,7 +15,9 @@ struct Plane {
     std::string arguments;
     std::size_t line = 1;
 
-    // Normal follows the right-hand rule for (p1 - p0) x (p2 - p0).
+    // Normal follows the .map format convention (p2 - p0) x (p1 - p0), as in id
+    // Software's PlaneFromPoints(): it points away from the brush interior and
+    // the inside half-space satisfies dot(normal, x) <= distance.
     // A degenerate plane produces a zero normal and distance zero.
     [[nodiscard]] math::Vec3 normal() const;
     [[nodiscard]] float distance() const;

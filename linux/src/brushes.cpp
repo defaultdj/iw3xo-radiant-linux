@@ -268,13 +268,19 @@ Brush parse_brush_block(const std::vector<text::Token>& tokens, std::size_t& ind
 } // namespace
 
 math::Vec3 Plane::normal() const {
-    const math::Vec3 first{points[1][0] - points[0][0],
-                           points[1][1] - points[0][1],
-                           points[1][2] - points[0][2]};
-    const math::Vec3 second{points[2][0] - points[0][0],
-                            points[2][1] - points[0][1],
-                            points[2][2] - points[0][2]};
-    math::Vec3 result = math::cross(first, second);
+    // Map format convention: the normal is (p3 - p1) x (p2 - p1), matching the
+    // Quake/CoD .map specification and id Software's PlaneFromPoints() in
+    // common/mathlib.c (CrossProduct(d2, d1) with d1 = p2 - p1, d2 = p3 - p1).
+    // This points away from the brush interior, so the inside half-space is
+    // dot(normal, x) <= distance. Swapping these two vectors yields inverted
+    // (inward) normals and flipped winding for every face.
+    const math::Vec3 third{points[2][0] - points[0][0],
+                           points[2][1] - points[0][1],
+                           points[2][2] - points[0][2]};
+    const math::Vec3 second{points[1][0] - points[0][0],
+                            points[1][1] - points[0][1],
+                            points[1][2] - points[0][2]};
+    math::Vec3 result = math::cross(third, second);
     static_cast<void>(math::normalize(result));
     return result;
 }

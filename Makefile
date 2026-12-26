@@ -10,7 +10,12 @@ TEST_APP := $(BUILD_DIR)/iw3xo-tests
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || printf native-development)
 CPPFLAGS += -Ilinux/include
 CXXFLAGS ?= -O2 -g
-CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic -pthread
+# The language standard and the warning set are not part of CXXFLAGS, so that
+# overriding CXXFLAGS on the command line (for example for a sanitizer build)
+# no longer silently drops -std=c++20 and the warnings.
+STD_FLAGS := -std=c++20
+WARNING_FLAGS := -Wall -Wextra -Wpedantic
+PTHREAD_FLAGS := -pthread
 VERSION_DEFINE := -DIW3XO_VERSION=\"$(VERSION)\"
 
 CORE_SOURCES := \
@@ -38,21 +43,21 @@ app: $(APP)
 core: $(CORE_LIB)
 
 $(APP): $(APP_OBJECTS) $(CORE_LIB)
-	$(CXX) $(CXXFLAGS) -o $@ $(APP_OBJECTS) $(CORE_LIB) -pthread
+	$(CXX) $(CXXFLAGS) $(STD_FLAGS) $(PTHREAD_FLAGS) -o $@ $(APP_OBJECTS) $(CORE_LIB)
 
 $(TEST_APP): $(TEST_OBJECTS) $(CORE_LIB)
-	$(CXX) $(CXXFLAGS) -o $@ $(TEST_OBJECTS) $(CORE_LIB) -pthread
+	$(CXX) $(CXXFLAGS) $(STD_FLAGS) $(PTHREAD_FLAGS) -o $@ $(TEST_OBJECTS) $(CORE_LIB)
 
 $(CORE_LIB): $(CORE_OBJECTS)
 	$(AR) rcs $@ $^
 
 $(OBJ_DIR)/%.o: linux/src/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(VERSION_DEFINE) $(CXXFLAGS) -MMD -MP -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(VERSION_DEFINE) $(CXXFLAGS) $(STD_FLAGS) $(WARNING_FLAGS) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
 
 $(OBJ_DIR)/tests/%.o: linux/tests/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(VERSION_DEFINE) $(CXXFLAGS) -MMD -MP -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(VERSION_DEFINE) $(CXXFLAGS) $(STD_FLAGS) $(WARNING_FLAGS) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
 
 test: $(TEST_APP)
 

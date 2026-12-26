@@ -184,15 +184,19 @@ std::string set_property(const std::string& source, const Document& document,
                         source.begin() + static_cast<std::ptrdiff_t>(insertion_offset),
                         [](char character) { return character == ' ' || character == '\t' || character == '\r'; });
 
+        // Keep the file's line ending style: inserting a bare LF into a CRLF map
+        // produces mixed endings that every Windows tool then rewrites.
+        const std::string eol = source.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+
         std::string prefix;
         if (only_indentation) {
             insertion_offset = line_begin;
         } else if (insertion_offset > 0 && source[insertion_offset - 1] != '\n') {
-            prefix = "\n";
+            prefix = eol;
         }
 
-        const std::string insertion = prefix + "\t" + text::quote(key) + " " +
-                                      text::quote(value) + "\n";
+        std::string insertion = prefix + "\t" + text::quote(key) + " " +
+                                text::quote(value) + eol;
         result.insert(insertion_offset, insertion);
     }
 

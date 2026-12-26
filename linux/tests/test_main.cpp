@@ -142,11 +142,79 @@ void test_brushes() {
     CHECK(compact_brushes.size() == 1);
     CHECK(compact_brushes[0].kind == "brushDef2");
     CHECK(compact_brushes[0].planes.size() == 1);
+    // .map convention: normal = (p2 - p0) x (p1 - p0), so (0 0 0)(1 0 0)(0 1 0)
+    // faces -Z. The reversed order below faces +Z, which is the documented
+    // "clockwise seen from the front" winding of the format.
     const auto normal = compact_brushes[0].planes[0].normal();
     CHECK(std::abs(normal[0]) < 0.0001F);
     CHECK(std::abs(normal[1]) < 0.0001F);
-    CHECK(std::abs(normal[2] - 1.0F) < 0.0001F);
+    CHECK(std::abs(normal[2] + 1.0F) < 0.0001F);
     CHECK(std::abs(compact_brushes[0].planes[0].distance()) < 0.0001F);
+
+    const auto floor_brush = iw3xo::brushes::parse(
+        "{\n{\n(0 0 0)(0 1 0)(1 0 0) floor 0 0 0\n}\n}\n", "floor.map");
+    CHECK(floor_brush.size() == 1);
+    const auto floor_normal = floor_brush[0].planes[0].normal();
+    CHECK(std::abs(floor_normal[2] - 1.0F) < 0.0001F);
+
+    // Closed convex brushes from a real map must keep their interior behind
+    // every plane. Solving any three of them gives an interior point, which
+    // verifies the outward normal convention instead of the inverted one.
+    const auto& box = brush_list[0];
+    CHECK(box.planes.size() >= 6);
+    const auto solve_triplet = [](const std::vector<iw3xo::brushes::Plane>& planes,
+                                  std::size_t a, std::size_t b, std::size_t c,
+                                  iw3xo::math::Vec3& point) {
+        const auto na = planes[a].normal();
+        const auto nb = planes[b].normal();
+        const auto nc = planes[c].normal();
+        const double matrix[3][3] = {{na[0], na[1], na[2]},
+                                     {nb[0], nb[1], nb[2]},
+                                     {nc[0], nc[1], nc[2]}};
+        const double rhs[3] = {planes[a].distance(), planes[b].distance(),
+                               planes[c].distance()};
+        const double determinant =
+            matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1]) -
+            matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0]) +
+            matrix[0][2] * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0]);
+        if (std::abs(determinant) < 1e-6) {
+            return false;
+        }
+        for (std::size_t column = 0; column < 3; ++column) {
+            double replaced[3][3];
+            for (std::size_t row = 0; row < 3; ++row) {
+                for (std::size_t index = 0; index < 3; ++index) {
+                    replaced[row][index] = index == column ? rhs[row]
+                                                           : matrix[row][index];
+                }
+            }
+            const double column_determinant =
+                replaced[0][0] * (replaced[1][1] * replaced[2][2] -
+                                  replaced[1][2] * replaced[2][1]) -
+                replaced[0][1] * (replaced[1][0] * replaced[2][2] -
+                                  replaced[1][2] * replaced[2][0]) +
+                replaced[0][2] * (replaced[1][0] * replaced[2][1] -
+                                  replaced[1][1] * replaced[2][0]);
+            point[column] = static_cast<float>(column_determinant / determinant);
+        }
+        return true;
+    };
+    iw3xo::math::Vec3 interior{};
+    bool solved = false;
+    for (std::size_t a = 0; a < box.planes.size() && !solved; ++a) {
+        for (std::size_t b = a + 1; b < box.planes.size() && !solved; ++b) {
+            for (std::size_t c = b + 1; c < box.planes.size() && !solved; ++c) {
+                solved = solve_triplet(box.planes, a, b, c, interior);
+            }
+        }
+    }
+    CHECK(solved);
+    for (const auto& plane : box.planes) {
+        const auto plane_normal = plane.normal();
+        const float side = plane_normal[0] * interior[0] + plane_normal[1] * interior[1] +
+                           plane_normal[2] * interior[2] - plane.distance();
+        CHECK(side <= 0.01F);
+    }
 
     bool invalid_plane = false;
     try {
@@ -269,6 +337,74 @@ void test_atomic_files() {
     CHECK(iw3xo::text::read_file(path.string()) == "replacement");
 }
 
+void test_file_safety() {
+    using namespace iw3xo;
+    TemporaryDirectory temporary;
+
+    // Directories and special files are not maps: reading them used to yield
+    // empty contents and report success.
+    const auto directory_error = [&] {
+        try {
+            static_cast<void>(text::read_file(temporary.path().string()));
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    CHECK(directory_error());
+    const auto special_error = [&] {
+        try {
+            static_cast<void>(text::read_file("/dev/null"));
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    CHECK(special_error());
+
+    // A UTF-8 BOM must not hide the iwmap header, otherwise the version check is
+    // skipped and unsupported maps validate as OK.
+    const std::string bom_source = "\xEF\xBB\xBFiwmap 4\n{\n\"classname\" \"bom\"\n}\n";
+    const auto bom_document = entities::parse(bom_source, "bom.map");
+    CHECK(bom_document.has_map_header);
+    CHECK(bom_document.version == 4);
+    CHECK(bom_document.entities.size() == 1);
+    CHECK(entities::property(bom_document.entities[0], "classname") == "bom");
+    const auto bom_blank = text::Lexer("\xEF\xBB\xBF", "bom-only").tokenize();
+    CHECK(bom_blank.size() == 1);
+
+    // Editing through a symlink must update the link target, not replace the link.
+    const auto target = temporary.path() / "target.map";
+    const auto link = temporary.path() / "link.map";
+    text::write_file_atomic(target.string(), "iwmap 4\n{\n\"classname\" \"a\"\n}\n");
+    std::error_code link_error;
+    std::filesystem::create_symlink(target.filename(), link, link_error);
+    CHECK(!link_error);
+    const auto link_source = text::read_file(link.string());
+    const auto link_document = entities::parse(link_source, link.string());
+    text::write_file_atomic(link.string(),
+                            entities::set_property(link_source, link_document, 0,
+                                                   "classname", "changed"));
+    CHECK(std::filesystem::is_symlink(link));
+    CHECK(text::read_file(target.string()).find("changed") != std::string::npos);
+
+    // New properties must follow the file's line ending style.
+    const std::string crlf_source = "iwmap 4\r\n{\r\n\"classname\" \"crlf\"\r\n}\r\n";
+    const auto crlf_document = entities::parse(crlf_source, "crlf.map");
+    const auto crlf_changed =
+        entities::set_property(crlf_source, crlf_document, 0, "targetname", "t");
+    CHECK(crlf_changed.find("\r\n\t\"targetname\" \"t\"\r\n") != std::string::npos);
+    CHECK(crlf_changed.find("\n\t\"targetname\"") == std::string::npos ||
+          crlf_changed.find("\r\n\t\"targetname\"") != std::string::npos);
+    for (std::size_t index = 0; index < crlf_changed.size(); ++index) {
+        if (crlf_changed[index] == '\n') {
+            CHECK(index > 0 && crlf_changed[index - 1] == '\r');
+        }
+    }
+    CHECK(entities::property(entities::parse(crlf_changed, "crlf.map").entities[0],
+                             "targetname") == "t");
+}
+
 void test_math_and_tga() {
     using namespace iw3xo;
     math::Vec3 vector{3.0F, 4.0F, 0.0F};
@@ -327,6 +463,7 @@ int main() {
         {"effect types and errors", test_effect_types_and_errors},
         {"process", test_process},
         {"atomic files", test_atomic_files},
+        {"file safety", test_file_safety},
         {"math and TGA", test_math_and_tga},
     };
 

@@ -207,6 +207,17 @@ Token Lexer::read_word() {
 }
 
 std::vector<Token> Lexer::tokenize() {
+    // A UTF-8 byte order mark is common in maps saved by Windows editors. Skip
+    // it so that the 'iwmap' header is still recognised and its version is
+    // validated instead of being silently treated as a comment or a word.
+    if (offset_ == 0 && source_.size() >= 3 &&
+        static_cast<unsigned char>(source_[0]) == 0xEF &&
+        static_cast<unsigned char>(source_[1]) == 0xBB &&
+        static_cast<unsigned char>(source_[2]) == 0xBF) {
+        offset_ = 3;
+        column_ = 1;
+    }
+
     std::vector<Token> tokens;
     while (true) {
         skip_space_and_comments();
@@ -242,6 +253,20 @@ std::vector<Token> Lexer::tokenize() {
 }
 
 std::string read_file(const std::string& path) {
+    // Reject directories and special files up front: opening a directory with
+    // ifstream "succeeds" on Linux and yields empty contents, which used to make
+    // 'entities validate DIR' report success, while FIFOs or /dev/zero could
+    // block or exhaust memory.
+    struct stat info {};
+    if (::stat(path.c_str(), &info) != 0) {
+        throw std::runtime_error("cannot open '" + path + "' for reading: " +
+                                 std::strerror(errno));
+    }
+    if (!S_ISREG(info.st_mode)) {
+        throw std::runtime_error("cannot open '" + path +
+                                 "' for reading: not a regular file");
+    }
+
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         throw std::runtime_error("cannot open '" + path + "' for reading");
@@ -256,7 +281,20 @@ std::string read_file(const std::string& path) {
 
 void write_file_atomic(const std::string& path, std::string_view contents) {
     namespace fs = std::filesystem;
-    const fs::path destination(path);
+    fs::path destination(path);
+
+    // Write through symlinks. rename() would otherwise replace the link with a
+    // regular file and leave the real map untouched, so editing a symlinked map
+    // silently "succeeded" without changing the target.
+    std::error_code link_error;
+    if (fs::is_symlink(fs::symlink_status(destination, link_error))) {
+        std::error_code resolve_error;
+        const fs::path resolved = fs::weakly_canonical(destination, resolve_error);
+        if (!resolve_error && !resolved.empty()) {
+            destination = resolved;
+        }
+    }
+
     std::error_code error;
     const fs::path parent = destination.has_parent_path()
                                 ? destination.parent_path()
