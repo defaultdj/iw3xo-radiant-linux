@@ -193,6 +193,12 @@ int entities_command(int argc, char** argv) {
                 return 1;
             }
 
+            if (!iw3xo::entities::looks_like_map(document)) {
+                std::cerr << path << ": error: not an iwmap file (no 'iwmap' header and "
+                             "no entity classname/def)\n";
+                return 1;
+            }
+
             bool valid = true;
             const auto brush_list = iw3xo::brushes::parse(source, path);
             const auto issues = iw3xo::brushes::validate(brush_list);

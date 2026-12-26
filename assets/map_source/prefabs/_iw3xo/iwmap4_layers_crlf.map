@@ -1,0 +1,31 @@
+iwmap 4
+"000_Global" flags  active
+"The Map" flags 
+// entity 0
+{
+"sunlight" "1.2"
+"sundirection" "-48 125 0"
+"classname" "worldspawn"
+{
+ ( 64 64 0 ) ( -64 64 0 ) ( -64 -64 0 ) ch_asphalt01 128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0
+ ( -64 -64 32 ) ( -64 64 32 ) ( 64 64 32 ) ch_asphalt01 128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0
+ ( -64 -64 32 ) ( 64 -64 32 ) ( 64 -64 0 ) ch_asphalt01 128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0
+ ( 64 -64 32 ) ( 64 64 32 ) ( 64 64 0 ) ch_asphalt01 128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0
+ ( 64 64 32 ) ( -64 64 32 ) ( -64 64 0 ) ch_asphalt01 128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0
+ ( -64 64 32 ) ( -64 -64 32 ) ( -64 -64 0 ) ch_asphalt01 128 128 0 0 0 0 lightmap_gray 16384 16384 0 0 0 0
+}
+}
+// entity 1
+{
+"origin" "0 0 64"
+"def" "light_point_linear"
+"radius" "300"
+"_color" "0.79 0.85 0.87"
+"classname" "light"
+}
+// entity 2
+{
+"origin" "0 0 0"
+"model" "prefabs/lamps/floodlight_hotspot.map"
+"classname" "misc_prefab"
+}

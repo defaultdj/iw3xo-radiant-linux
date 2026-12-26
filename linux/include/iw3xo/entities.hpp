@@ -54,4 +54,10 @@ struct ScriptModel {
 [[nodiscard]] std::vector<ScriptModel> script_models(const Document& document,
                                                      bool include_dynamic = false);
 
+// True when the document really is an iwmap file: it declares an 'iwmap' header
+// or contains at least one entity with a classname/def property. Brace-based text
+// such as RadiantFilters.txt or cod4_layered_material_library.txt otherwise parses
+// as a "map" with a plausible-looking entity count.
+[[nodiscard]] bool looks_like_map(const Document& document);
+
 } // namespace iw3xo::entities

@@ -242,4 +242,17 @@ std::vector<ScriptModel> script_models(const Document& document, bool include_dy
     return result;
 }
 
+bool looks_like_map(const Document& document) {
+    if (document.has_map_header) {
+        return true;
+    }
+    for (const Entity& entity : document.entities) {
+        if (find_property(entity, "classname") != nullptr ||
+            find_property(entity, "def") != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace iw3xo::entities
