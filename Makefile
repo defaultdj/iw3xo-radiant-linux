@@ -103,3 +103,33 @@ install: app
 PREFIX ?= /usr/local
 
 -include $(CORE_OBJECTS:.o=.d) $(APP_OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d) $(OBJ_DIR)/tests/editor_test.d
+
+# Optional IW3XO interface. Keep SDL and the ImGui submodule out of CLI/Qt builds.
+IMGUI_DIR := deps/imgui
+IMGUI_OBJ := $(OBJ_DIR)/imgui
+IMGUI_SOURCES := imgui imgui_draw imgui_tables imgui_widgets backends/imgui_impl_opengl3
+IMGUI_OBJECTS := $(addprefix $(IMGUI_OBJ)/,$(addsuffix .o,$(IMGUI_SOURCES)))
+IMGUI_APP := $(BUILD_DIR)/iw3xo-imgui
+
+.PHONY: imgui check-imgui
+imgui: $(IMGUI_APP)
+
+check-imgui: $(IMGUI_APP)
+	$< --smoke-test
+
+$(IMGUI_APP): $(IMGUI_OBJ)/fonts.o $(IMGUI_OBJ)/shell.o $(IMGUI_OBJECTS) $(CORE_LIB)
+	$(CXX) $(CXXFLAGS) $(STD_FLAGS) -o $@ $^ $(shell pkg-config --libs sdl3 gl) -ldl
+
+$(IMGUI_OBJ)/shell.o: linux/src/imgui_shell.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) -isystem $(IMGUI_DIR) $(shell pkg-config --cflags sdl3 gl) $(CXXFLAGS) $(STD_FLAGS) $(WARNING_FLAGS) -MD -MP -c $< -o $@
+
+$(IMGUI_OBJ)/%.o: $(IMGUI_DIR)/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) -I$(IMGUI_DIR) $(CXXFLAGS) $(STD_FLAGS) -MMD -MP -c $< -o $@
+
+-include $(IMGUI_OBJECTS:.o=.d) $(IMGUI_OBJ)/shell.d $(IMGUI_OBJ)/fonts.d
+
+$(IMGUI_OBJ)/fonts.o: src/components/fonts.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(STD_FLAGS) -MMD -MP -c $< -o $@

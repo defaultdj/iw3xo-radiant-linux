@@ -4,6 +4,8 @@
 Выполните `tools/port check`, затем `build/linux/iw3xo-radiant`.
 Откройте карту через Ctrl+O или создайте новую через Ctrl+N.
 
+Отдельный интерфейс Dear ImGui с SDL3 запускается командой `build/linux/iw3xo-imgui` после `git submodule update --init deps/imgui` и `make -j4 imgui`. Карты пока открываются и редактируются в Qt.
+
 [Управление и ограничения](docs/LINUX_PORT.md) · [Очередь задач](docs/PORT_NEXT.md) · [Порядок работы](AGENTS.md)
 
 <h2 align="center">iw3xo-radiant // a radiant modification for Call of Duty 4</h1>

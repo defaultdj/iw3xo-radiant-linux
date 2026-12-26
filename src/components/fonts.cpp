@@ -1,4 +1,8 @@
+#ifdef _WIN32
 #include "std_include.hpp"
+#else
+#include "fonts.hpp"
+#endif
 
 // Included fonts: OpenSans Regular, OpenSans Bold
 // Compressed using ImGui's binary_to_compressed_c
