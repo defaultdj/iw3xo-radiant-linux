@@ -1,3 +1,4 @@
+#include "iw3xo/build.hpp"
 #include "iw3xo/bsp.hpp"
 #include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
@@ -749,6 +750,123 @@ void test_process() {
     CHECK(pwd.output.find(temporary.path().string()) != std::string::npos);
 }
 
+std::string shell_quote_for_test(const std::string& value) {
+    std::string quoted("'");
+    for (const char character : value) {
+        if (character == '\'') {
+            quoted += "'\\''";
+        } else {
+            quoted += character;
+        }
+    }
+    quoted += '\'';
+    return quoted;
+}
+
+void write_fake_compiler(const std::filesystem::path& path, const std::string& log_path,
+                         bool succeed, bool line_file = false) {
+    std::string script = "#!/bin/sh\n";
+    script += "printf '%s\\n' \"$@\" > " + shell_quote_for_test(log_path) + "\n";
+    if (!succeed) {
+        script += "printf 'fake compiler failed\\n'\nexit 7\n";
+    } else {
+        script += "for last do :; done\n";
+        script += "printf 'fake compiler ran\\n'\n";
+        script += line_file ? ": > \"${last}.lin\"\n" : ": > \"${last}.d3dbsp\"\n";
+    }
+    iw3xo::text::write_file_atomic(path.string(), script);
+    std::error_code error;
+    std::filesystem::permissions(path, std::filesystem::perms::owner_exec,
+                                 std::filesystem::perm_options::add, error);
+    CHECK(!error);
+}
+
+void test_native_map_build() {
+    namespace fs = std::filesystem;
+    TemporaryDirectory temporary;
+    const fs::path source_directory = temporary.path() / "source";
+    const fs::path output_directory = temporary.path() / "output";
+    const fs::path tools_directory = temporary.path() / "tools";
+    fs::create_directories(source_directory);
+    fs::create_directories(tools_directory);
+
+    const fs::path source = source_directory / "demo.map";
+    iw3xo::text::write_file_atomic(
+        source.string(), "iwmap 4\n{\n\"classname\" \"worldspawn\"\n}\n");
+    iw3xo::text::write_file_atomic((source_directory / "demo.grid").string(), "grid\n");
+    const fs::path map_compiler = tools_directory / "cod4map";
+    const fs::path light_compiler = tools_directory / "cod4rad";
+    const fs::path map_log = temporary.path() / "map.args";
+    const fs::path light_log = temporary.path() / "light.args";
+    write_fake_compiler(map_compiler, map_log.string(), true);
+    write_fake_compiler(light_compiler, light_log.string(), true, true);
+
+    iw3xo::build::MapOptions options;
+    options.source_map = source;
+    options.output_directory = output_directory;
+    options.map_compiler = map_compiler;
+    options.light_compiler = light_compiler;
+    const fs::path injected = temporary.path() / "shell-injection";
+    options.bsp_options = {"-samplescale", "2; touch " + injected.string()};
+    options.light_options = {"-fast", "option with spaces"};
+    std::string streamed_output;
+    options.output_callback = [&](const std::string& chunk) { streamed_output += chunk; };
+
+    const auto result = iw3xo::build::compile_map(options);
+    CHECK(result.exit_code == 0);
+    CHECK(result.steps.size() == 2);
+    CHECK(result.steps[0].stage == "Compiling BSP");
+    CHECK(result.steps[1].stage == "Compiling light");
+    CHECK(result.steps[0].result.output.find("fake compiler ran") != std::string::npos);
+    CHECK(streamed_output.find("fake compiler ran") != std::string::npos);
+    CHECK(fs::exists(output_directory / "demo.d3dbsp"));
+    CHECK(!fs::exists(output_directory / "demo.map"));
+    CHECK(!fs::exists(output_directory / "demo.grid"));
+    CHECK(fs::exists(source_directory / "demo.grid"));
+    CHECK(fs::exists(source_directory / "demo.lin"));
+    CHECK(!fs::exists(injected));
+
+    const std::string map_arguments = iw3xo::text::read_file(map_log.string());
+    CHECK(map_arguments.find("-loadFrom\n") != std::string::npos);
+    CHECK(map_arguments.find(source.string()) != std::string::npos);
+    CHECK(map_arguments.find("2; touch " + injected.string()) != std::string::npos);
+    const std::string light_arguments = iw3xo::text::read_file(light_log.string());
+    CHECK(light_arguments.find("option with spaces") != std::string::npos);
+
+    // An optional grid may be absent; this must not be treated as an error.
+    fs::remove(source_directory / "demo.grid");
+
+    // A failed compiler step stops the pipeline and deliberately leaves the
+    // copied map and other artifacts for diagnosis.
+    write_fake_compiler(map_compiler, map_log.string(), false);
+    options.cleanup = false;
+    options.output_callback = {};
+    const auto failed = iw3xo::build::compile_map(options);
+    CHECK(failed.exit_code == 7);
+    CHECK(failed.steps.size() == 1);
+    CHECK(fs::exists(output_directory / "demo.map"));
+
+    // Light-only builds do not need a BSP compiler executable.
+    write_fake_compiler(light_compiler, light_log.string(), true, true);
+    options.compile_bsp = false;
+    options.map_compiler = temporary.path() / "missing-cod4map";
+    const auto light_only = iw3xo::build::compile_map(options);
+    CHECK(light_only.exit_code == 0);
+    CHECK(light_only.steps.size() == 1);
+    CHECK(light_only.steps[0].stage == "Compiling light");
+
+    // Never clean up a source map by accidentally using its own directory as
+    // the output directory.
+    options.output_directory = source_directory;
+    bool rejected = false;
+    try {
+        static_cast<void>(iw3xo::build::compile_map(options));
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    CHECK(rejected);
+}
+
 void test_atomic_files() {
     TemporaryDirectory temporary;
     const auto path = temporary.path() / "binary.dat";
@@ -1208,6 +1326,7 @@ int main() {
         {"repository effect", test_repository_effect},
         {"effect types and errors", test_effect_types_and_errors},
         {"process", test_process},
+        {"native map build", test_native_map_build},
         {"atomic files", test_atomic_files},
         {"file safety", test_file_safety},
         {"map detection", test_map_detection},

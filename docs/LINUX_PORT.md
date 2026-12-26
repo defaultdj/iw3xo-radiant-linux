@@ -22,6 +22,7 @@
   - canonical `normalize` с повторным разбором без потери данных;
   - diagnostics работают без запущенной игры и регистрации материалов.
 - **POSIX process runner**: прямые `fork`/`execvp`, раздельная передача аргументов без shell, объединённый stdout/stderr, working directory и код завершения.
+- **Native map build orchestration**: `map build` заменяет `compile_bsp.bat` для native `cod4map`/`cod4rad`; копирует map/grid, передаёт опции отдельными argv, останавливается при ошибке и не запускает Windows batch/exe.
 - **Portable primitives**: строковые утилиты, XDG paths, math/quaternion helpers и uncompressed TGA export.
 - **Нативный reader/decoder IWI v6**: проверка magic/version, размеров mip-chain и picmip file-size
   entries, защита от переполнения размеров и ограничение выделяемой памяти. Поддерживаются
@@ -107,6 +108,13 @@ build/linux/iw3xo-radiant textures export image.iwi -o mip2.tga --mip 2
 build/linux/iw3xo-radiant textures export cubemap.iwi -o face3.tga --face 3
 build/linux/iw3xo-radiant textures export volume.iwi -o slice1.tga --slice 1
 
+# Native map/light build orchestration (native compiler executables required)
+build/linux/iw3xo-radiant map build map.map --output-dir build-map \
+  --cod4map /path/to/cod4map --cod4rad /path/to/cod4rad \
+  --bsp-option -onlyents --light-option -fast
+# Tools can also be selected with COD4MAP/COD4RAD; repeated options are argv-safe.
+build/linux/iw3xo-radiant map build map.map --output-dir build-map --skip-bsp
+
 # Запуск native compiler/tool без shell
 build/linux/iw3xo-radiant run --cwd /path/to/work -- /path/to/compiler arg1 arg2
 ```
@@ -118,6 +126,13 @@ BSP API использует zero-based индексы, а номера brush-о
 `bsp validate` проверяет поддерживаемые BSP references и закрытую convex-геометрию brush-ов; это не
 проверка игрового collision/PhysX и не связывание brush-ов с entities.
 
+`map build` — это native orchestration, а не встроенный BSP/light compiler. Для него нужны
+собственные Linux executables `cod4map` и `cod4rad` (или пути через `--cod4map`/`--cod4rad`).
+Команда не вызывает shell, `.bat` или Windows `.exe`. Source и output каталоги должны различаться;
+на успешном завершении временные map/grid/intermediate файлы очищаются, `.lin` возвращается в
+source-каталог. При ошибке компиляции следующие шаги не запускаются, а артефакты остаются для
+диагностики; `--keep-intermediates` отключает очистку после успеха.
+
 ## feature matrix
 
 | Возможность оригинального Radiant |Linux core| Комментарий |
@@ -126,6 +141,8 @@ BSP API использует zero-based индексы, а номера brush-о
 | Brush/plane inspection и geometry | Да | Legacy и brushDef2, normal/distance, closed-volume validation и bounds |
 | `iwfx` text parsing и normalization | Да | Не conversion в игровой binary format |
 | External process execution | Да | Нативные программы; `.bat` не исполняются directly |
+| Map/light batch compilation | Частично | Native orchestration есть; native `cod4map`/`cod4rad` backend ещё нужен |
+| Fastfile compilation | Нет | Native linker orchestration и backend ещё не портированы |
 | TGA и math primitives | Да | Библиотека core |
 | IWI v6 decoding и TGA export | Да | DXT1/3/5, DXN/BC5 и uncompressed; wavelet отклоняется |
 | BSP v22 reading, validation и OBJ export | Частично | Container, entities, brushes, models и render lumps; collision-лумы и entity/brush owner не реализованы |

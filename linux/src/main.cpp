@@ -1,3 +1,4 @@
+#include "iw3xo/build.hpp"
 #include "iw3xo/bsp.hpp"
 #include "iw3xo/brushes.hpp"
 #include "iw3xo/effects.hpp"
@@ -48,6 +49,8 @@ void help(std::ostream& output) {
         "  iw3xo-radiant textures info FILE\n"
         "  iw3xo-radiant textures validate FILE\n"
         "  iw3xo-radiant textures export FILE -o OUTPUT.tga [--mip N] [--face N] [--slice N]\n"
+        "  iw3xo-radiant map build FILE --output-dir DIR [--cod4map PATH] [--cod4rad PATH]\n"
+        "      [--bsp-option OPT] [--light-option OPT] [--skip-bsp] [--skip-light]\n"
         "  iw3xo-radiant run [--cwd DIRECTORY] [--] PROGRAM [ARG ...]\n"
         "\n"
         "Entity indexes are 1-based. set edits in place unless -o is given.\n"
@@ -605,6 +608,71 @@ int textures_command(int argc, char** argv) {
     return 0;
 }
 
+int map_command(int argc, char** argv) {
+    if (argc < 3) {
+        return usage_error("map requires a subcommand");
+    }
+    const std::string command = argv[2];
+    if (command != "build") {
+        return usage_error("unknown map subcommand '" + command + "'");
+    }
+    if (argc < 4) {
+        return usage_error("map build requires FILE");
+    }
+
+    iw3xo::build::MapOptions options;
+    options.source_map = argv[3];
+    if (const char* value = std::getenv("COD4MAP"); value != nullptr && *value != '\0') {
+        options.map_compiler = value;
+    }
+    if (const char* value = std::getenv("COD4RAD"); value != nullptr && *value != '\0') {
+        options.light_compiler = value;
+    }
+
+    auto required_value = [&](int& index, const char* option) -> std::string {
+        if (index + 1 >= argc) {
+            throw std::invalid_argument(std::string(option) + " requires a value");
+        }
+        return argv[++index];
+    };
+
+    for (int index = 4; index < argc; ++index) {
+        const std::string_view option(argv[index]);
+        if (option == "-o" || option == "--output-dir") {
+            options.output_directory = required_value(index, argv[index]);
+        } else if (option == "--cod4map") {
+            options.map_compiler = required_value(index, argv[index]);
+        } else if (option == "--cod4rad") {
+            options.light_compiler = required_value(index, argv[index]);
+        } else if (option == "--bsp-option") {
+            options.bsp_options.push_back(required_value(index, argv[index]));
+        } else if (option == "--light-option") {
+            options.light_options.push_back(required_value(index, argv[index]));
+        } else if (option == "--skip-bsp") {
+            options.compile_bsp = false;
+        } else if (option == "--skip-light") {
+            options.compile_light = false;
+        } else if (option == "--keep-intermediates") {
+            options.cleanup = false;
+        } else {
+            return usage_error("unknown map build option");
+        }
+    }
+    if (options.output_directory.empty()) {
+        return usage_error("map build requires --output-dir DIR");
+    }
+    if (!options.compile_bsp && !options.compile_light) {
+        return usage_error("map build requires at least one compilation stage");
+    }
+
+    options.output_callback = [](const std::string& chunk) {
+        std::cout.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        std::cout.flush();
+    };
+    const auto result = iw3xo::build::compile_map(options);
+    return result.exit_code;
+}
+
 int run_command(int argc, char** argv) {
     std::string working_directory;
     int index = 2;
@@ -677,6 +745,9 @@ int main(int argc, char** argv) {
         }
         if (command == "textures") {
             return textures_command(argc, argv);
+        }
+        if (command == "map") {
+            return map_command(argc, argv);
         }
         if (command == "run") {
             return run_command(argc, argv);

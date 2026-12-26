@@ -113,7 +113,7 @@ ___
 ___
 ## Native Linux core
 
-Отдельная нативная Linux-часть уже доступна: сборка через `make`, чтение и редактирование entity-данных карт, parser brush/plane-данных с проверкой замкнутого объёма и расчётом bounds, native CoD4 BSP v22 reading/validation с OBJ export, parser/validator/normalizer для `iwfx`, нативный reader/decoder IWI v6 с mip/cubemap/volume support и TGA export, POSIX process runner, math и portable image primitives. Подробности, ограничения и команды: [docs/LINUX_PORT.md](docs/LINUX_PORT.md).
+Нативная Linux-часть уже доступна: сборка через `make`, чтение и редактирование entity-данных карт, parser brush/plane-данных с проверкой замкнутого объёма и расчётом bounds, native CoD4 BSP v22 reading/validation с OBJ export, parser/validator/normalizer для `iwfx`, нативный reader/decoder IWI v6 с mip/cubemap/volume support и TGA export, POSIX process runner, math и portable image primitives. Добавлена native orchestration `map build` для Linux `cod4map`/`cod4rad` (сами compiler backends ещё нужно портировать). Подробности, ограничения и команды: [docs/LINUX_PORT.md](docs/LINUX_PORT.md). Полный план миграции всех компонентов: [docs/LINUX_PORT_PLAN.md](docs/LINUX_PORT_PLAN.md).
 
 ```sh
 make -j2 all

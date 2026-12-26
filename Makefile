@@ -28,7 +28,8 @@ CORE_SOURCES := \
 	linux/src/iwi.cpp \
 	linux/src/math.cpp \
 	linux/src/platform.cpp \
-	linux/src/process.cpp
+	linux/src/process.cpp \
+	linux/src/build.cpp
 APP_SOURCES := linux/src/main.cpp
 TEST_SOURCES := linux/tests/test_main.cpp
 
